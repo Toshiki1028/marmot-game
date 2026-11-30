@@ -1,3 +1,62 @@
+// A single game clock keeps timers and animation frames in sync while paused.
+let gamePaused = false;
+let gamePausedAt = 0;
+let gamePausedTotal = 0;
+let nextGameTimerId = 1;
+const gameTimers = new Map();
+const gameFrames = new Map();
+function gameNow() { return (gamePaused ? gamePausedAt : performance.now()) - gamePausedTotal; }
+function scheduleGameTimer(timer) {
+    if (gamePaused) return;
+    const version = ++timer.version;
+    timer.native = window.setTimeout(() => {
+        if (!gameTimers.has(timer.id) || gamePaused || version !== timer.version) return;
+        if (timer.repeat) {
+            timer.deadline = gameNow() + timer.delay;
+            scheduleGameTimer(timer);
+        } else gameTimers.delete(timer.id);
+        timer.callback();
+    }, Math.max(0, timer.deadline - gameNow()));
+}
+function createGameTimer(callback, delay, repeat) {
+    const timer = { id: nextGameTimerId++, callback, delay: Math.max(0, Number(delay) || 0), repeat, native: null, version: 0 };
+    timer.deadline = gameNow() + timer.delay;
+    gameTimers.set(timer.id, timer);
+    scheduleGameTimer(timer);
+    return timer.id;
+}
+function gameSetTimeout(callback, delay) { return createGameTimer(callback, delay, false); }
+function gameSetInterval(callback, delay) { return createGameTimer(callback, delay, true); }
+function gameClearTimeout(id) { const timer = gameTimers.get(id); if (timer) { window.clearTimeout(timer.native); gameTimers.delete(id); } }
+function gameClearInterval(id) { gameClearTimeout(id); }
+function scheduleGameFrame(frame) {
+    if (gamePaused) return;
+    const version = ++frame.version;
+    frame.native = window.requestAnimationFrame(() => {
+        if (!gameFrames.has(frame.id) || gamePaused || version !== frame.version) return;
+        gameFrames.delete(frame.id);
+        frame.callback(gameNow());
+    });
+}
+function gameRequestAnimationFrame(callback) {
+    const frame = { id: nextGameTimerId++, callback, native: null, version: 0 };
+    gameFrames.set(frame.id, frame);
+    scheduleGameFrame(frame);
+    return frame.id;
+}
+function gameCancelAnimationFrame(id) { const frame = gameFrames.get(id); if (frame) { window.cancelAnimationFrame(frame.native); gameFrames.delete(id); } }
+function freezeGameClock() {
+    gamePausedAt = performance.now();
+    gamePaused = true;
+    for (const timer of gameTimers.values()) { timer.version++; window.clearTimeout(timer.native); timer.native = null; }
+    for (const frame of gameFrames.values()) { frame.version++; window.cancelAnimationFrame(frame.native); frame.native = null; }
+}
+function resumeGameClock() {
+    gamePausedTotal += performance.now() - gamePausedAt;
+    gamePaused = false;
+    for (const timer of gameTimers.values()) scheduleGameTimer(timer);
+    for (const frame of gameFrames.values()) scheduleGameFrame(frame);
+}
 
 const gameScreen = document.getElementById("game-screen");
 const player = document.getElementById("player");
@@ -20,6 +79,10 @@ const firstHitLabel = document.getElementById("first-hit-label");
 const battleTimer = document.getElementById("battle-timer");
 const finishLabel = document.getElementById("finish-label");
 const resultLabel = document.getElementById("result-label");
+const resultImage = document.getElementById("result-image");
+const resultText = document.getElementById("result-text");
+const resultPrompt = document.getElementById("result-prompt");
+let pendingResultAdvance = null;
 const cpuStaminaFill = document.querySelector(".cpu-gauges .stamina .gauge-fill");
 const cpuStaminaTrack = cpuStaminaFill.parentElement;
 const cpuRoarFill = document.querySelector(".cpu-gauges .roar .gauge-fill");
@@ -28,6 +91,12 @@ const stageLabel = document.getElementById("stage-label");
 const startLabel = document.getElementById("start-label");
 const startImage = document.getElementById("start-image");
 const titleScreen = document.getElementById("title-screen");
+const titleLogo = document.getElementById("title-logo");
+function enableTitleLogo() {
+    if (titleLogo.naturalWidth) titleScreen.classList.add("logo-ready");
+}
+titleLogo.addEventListener("load", enableTitleLogo);
+if (titleLogo.complete) enableTitleLogo();
 const titleMessage = document.getElementById("title-message");
 const startButton = document.getElementById("start-button");
 const twoPlayerButton = document.getElementById("two-player-button");
@@ -167,34 +236,50 @@ const dodgeSuccessRecovery = 2;
 const hitStaminaCost = 1;
 const dodgeRoarGain = 5;
 const punchInvulnerabilityDuration = 1500;
-const carrotRepickupDelay = 800;
+const carrotRepickupDelay = 1500;
+const carrotDropHits = 3;
 const naturalRecoveryInterval = 1000;
 const sleepRecoveryInterval = 1000;
 const sleepRecoveryAmount = 2;
 const fatigueDuration = 4000;
 const fatigueRecoveryStamina = 3;
-// A・Bの数値はゲームバランス調整前の暫定値。
+// CPU難易度の暫定値。C / A / B はそれぞれSTAGE 1 / 2 / 3。
 const cpuProfiles = {
  C: {
-    tick: 50, pickupDelayMin: 50, pickupDelayMax: 200,
-    decisionMin: 750, decisionMax: 1300,
-    dodgeChance: 0.3, dodgeReaction: 140,
-    sitChance: 0.25, sitMin: 1600, sitMax: 2800,
-    sleepThreshold: 4, wakeStamina: 8,
-    roarChance: 0.25, warningCancelChance: 0.2, warningReaction: 420,
+    tick: 50, pickupDelayMin: 300, pickupDelayMax: 600,
+    decisionMin: 1000, decisionMax: 1600,
+    attackChance: 0.60, openingBonus: 0, minAttackStamina: 0.75,
+    dodgeChance: 0.22, dodgeReaction: 300,
+    sitChance: 0.18, sitMin: 1400, sitMax: 2200, safeRest: false,
+    sleepThreshold: 2, wakeStamina: 6,
+    roarChance: 0.12, roarCarrotBonus: 0.08, warningCancelChance: 0.15, warningReaction: 420,
+    struggle: { tapMin: 480, tapMax: 700, missChance: 0.30 },
  },
- A: { tick: 50, pickupDelayMin: 30, pickupDelayMax: 120, decisionMin: 500, decisionMax: 850,
-    dodgeChance: 0.55, dodgeReaction: 105, sitChance: 0.3, sitMin: 1400, sitMax: 2400,
-    sleepThreshold: 3, wakeStamina: 8, roarChance: 0.5, warningCancelChance: 0.45, warningReaction: 300 },
- B: { tick: 50, pickupDelayMin: 10, pickupDelayMax: 80, decisionMin: 300, decisionMax: 550,
-    dodgeChance: 0.75, dodgeReaction: 65, sitChance: 0.35, sitMin: 1200, sitMax: 2200,
-    sleepThreshold: 3, wakeStamina: 8, roarChance: 0.75, warningCancelChance: 0.7, warningReaction: 190 },
+ A: { tick: 50, pickupDelayMin: 180, pickupDelayMax: 350, decisionMin: 650, decisionMax: 1050,
+    attackChance: 0.78, openingBonus: 0.06, minAttackStamina: 1.5,
+    dodgeChance: 0.45, dodgeReaction: 230, sitChance: 0.30, sitMin: 1400, sitMax: 2300, safeRest: true,
+    sleepThreshold: 3, wakeStamina: 8, roarChance: 0.25, roarCarrotBonus: 0.20,
+    warningCancelChance: 0.38, warningReaction: 310,
+    struggle: { tapMin: 340, tapMax: 500, missChance: 0.18 } },
+ B: { tick: 50, pickupDelayMin: 100, pickupDelayMax: 250, decisionMin: 450, decisionMax: 750,
+    attackChance: 0.86, openingBonus: 0.08, minAttackStamina: 2,
+    dodgeChance: 0.65, dodgeReaction: 170, sitChance: 0.40, sitMin: 1300, sitMax: 2100, safeRest: true,
+    sleepThreshold: 4, wakeStamina: 9, roarChance: 0.35, roarCarrotBonus: 0.30,
+    warningCancelChance: 0.60, warningReaction: 220,
+    struggle: { tapMin: 250, tapMax: 380, missChance: 0.10 } },
 };
 const stages = [
-    { name: "STAGE 1", rank: "C", character: "ノーマル", background: "リビング", label: "STAGE_1.png" },
-    { name: "STAGE 2", rank: "A", character: "軍曹", background: "草原", label: "STAGE_2.png" },
-    { name: "FINAL STAGE", rank: "B", character: "チャンピオン", background: "リング", label: "STAGE_3.png" },
+    { name: "STAGE 1", rank: "C", character: "ノーマル", background: "リビング", label: "STAGE1.png" },
+    { name: "STAGE 2", rank: "A", character: "軍曹", background: "草原", label: "STAGE2.png" },
+    { name: "FINAL STAGE", rank: "B", character: "チャンピオン", background: "リング", label: "STAGE3.png" },
 ];
+const logoPaths = ["STAGE1.png", "STAGE2.png", "STAGE3.png", "FIGHT!!.png", "WIN.png", "LOSS.png", "Congratulation!!.png"];
+const logoPreloads = logoPaths.map(name => {
+    const image = new Image();
+    image.src = `assets/logo/${name}`;
+    image.decode?.().catch(() => {});
+    return image;
+});
 let stageIndex = 0;
 let gameMode = "cpu";
 let rulePage = 1;
@@ -216,13 +301,8 @@ let matchScore = { hitsTaken: 0, punchesLanded: 0, result: null };
 const struggleDuration = 3000;
 const struggleLoserLockDuration = 2000;
 const struggleLockUntil = { player: 0, cpu: 0 };
-function isStruggleLocked(side) { return performance.now() < struggleLockUntil[side]; }
-const struggleCpuProfiles = {
-    C: { tapMin: 400, tapMax: 600, missChance: 0.3 },
-    A: { tapMin: 300, tapMax: 450, missChance: 0.18 },
-    B: { tapMin: 220, tapMax: 350, missChance: 0.08 },
-};
-let struggleCpuProfile = struggleCpuProfiles.C;
+function isStruggleLocked(side) { return gameNow() < struggleLockUntil[side]; }
+let struggleCpuProfile = cpuProfiles.C.struggle;
 let actionInProgress = false;
 let punchPhase = null;
 let punchTimer = null;
@@ -266,7 +346,7 @@ let fatigued = false;
 let fatigueTimer = null;
 let naturalRecoveryElapsed = 0;
 let sleepRecoveryElapsed = 0;
-let lastStaminaUpdate = performance.now();
+let lastStaminaUpdate = gameNow();
 const carrotState = {
     holder: "ground", // ground / player / cpu
     eaten: { player: 0, cpu: 0 },
@@ -280,7 +360,7 @@ const carrotState = {
         return null;
     },
 };
-let lastEatingUpdate = performance.now();
+let lastEatingUpdate = gameNow();
 const playerState = {
     mode: "normal",
     sleepHitCount: 0,
@@ -320,10 +400,10 @@ const cpuState = {
     fatigueTimer: null,
     naturalRecoveryElapsed: 0,
     sleepRecoveryElapsed: 0,
-    lastStaminaUpdate: performance.now(),
-    nextDecisionAt: performance.now() + 500,
-    nextRoarDecisionAt: performance.now() + 500,
-    nextPickupAt: performance.now() + 50 + Math.random() * 150,
+    lastStaminaUpdate: gameNow(),
+    nextDecisionAt: gameNow() + 500,
+    nextRoarDecisionAt: gameNow() + 500,
+    nextPickupAt: gameNow() + 50 + Math.random() * 150,
     sitUntil: 0,
 };
 let cpuHitEffectTimer = null;
@@ -341,12 +421,98 @@ const struggleState = {
     lastPlayerButton: null, lastCpuButton: null,
     finishTimer: null, displayTimer: null, cpuTimer: null,
 };
+const struggleMotion = document.getElementById("struggle-motion");
+const struggleMotionSets = [
+    [1, 2, 3].map(frame => `assets/characters/cpu/1_Normal/battle/Battle_enemy1_${frame}.png`),
+    [1, 2, 3].map(frame => `assets/characters/cpu/2_Army/battle/Battle_enemy2-${frame}.png`),
+    [1, 2, 3].map(frame => `assets/characters/cpu/3_Champion/battle/Battle_enemy3-${frame}.png`),
+];
+// The middle pose crouches noticeably lower, so use it briefly between the longer pushes.
+const struggleMotionPhases = [
+    { frame: 0, duration: 250 }, { frame: 1, duration: 70 },
+    { frame: 2, duration: 250 }, { frame: 1, duration: 70 },
+];
+const struggleMotionCycle = struggleMotionPhases.reduce((total, phase) => total + phase.duration, 0);
+let struggleMotionTimer = null;
+let struggleMotionStartTimer = null;
+let struggleMotionGeneration = 0;
+// Decode all frames before replacing the battle characters to avoid blank frames.
+const struggleMotionPreloads = struggleMotionSets.map(frames => frames.map(src => {
+    const image = new Image();
+    image.src = src;
+    const ready = image.decode ? image.decode().then(() => true, () => false) : new Promise(resolve => {
+        if (image.complete) resolve(image.naturalWidth > 0);
+        else { image.onload = () => resolve(true); image.onerror = () => resolve(false); }
+    });
+    return { image, ready };
+}));
+function stopStruggleMotion() {
+    struggleMotionGeneration += 1;
+    gameCancelAnimationFrame(struggleMotionTimer);
+    gameClearTimeout(struggleMotionStartTimer);
+    struggleMotionTimer = null;
+    struggleMotionStartTimer = null;
+    struggleMotion.hidden = true;
+    struggleMotion.style.transform = "";
+    gameScreen.classList.remove("has-struggle-motion");
+}
+function startStruggleMotion() {
+    stopStruggleMotion();
+    const index = gameMode === "2p" ? 0 : stageIndex;
+    const frames = struggleMotionSets[index];
+    const generation = struggleState.generation;
+    const motionGeneration = struggleMotionGeneration;
+    Promise.all(struggleMotionPreloads[index].map(frame => frame.ready)).then(loaded => {
+        if (!loaded.every(Boolean) || !struggleState.active || generation !== struggleState.generation || motionGeneration !== struggleMotionGeneration) return;
+        // Use the pausable game scheduler even if decoding finishes during a pause.
+        struggleMotionStartTimer = gameSetTimeout(() => {
+            struggleMotionStartTimer = null;
+            if (!struggleState.active || generation !== struggleState.generation || motionGeneration !== struggleMotionGeneration) return;
+            const started = gameNow();
+            const draw = () => {
+                if (!struggleState.active || generation !== struggleState.generation || motionGeneration !== struggleMotionGeneration) {
+                    stopStruggleMotion();
+                    return;
+                }
+                const elapsed = (gameNow() - started) % struggleMotionCycle;
+                let position = elapsed;
+                let phase = struggleMotionPhases[0];
+                for (const candidate of struggleMotionPhases) {
+                    phase = candidate;
+                    if (position < candidate.duration) break;
+                    position -= candidate.duration;
+                }
+                if (struggleMotion.getAttribute("src") !== frames[phase.frame]) struggleMotion.src = frames[phase.frame];
+                // Align each push extreme with its pose midpoint and the center pose with the fastest crossing.
+                // Cosine keeps angle and angular velocity continuous at the loop boundary.
+                const pushMidpoint = struggleMotionPhases[0].duration / 2;
+                const angle = -.65 * Math.cos(2 * Math.PI * (elapsed - pushMidpoint) / struggleMotionCycle);
+                struggleMotion.style.transform = `rotate(${angle.toFixed(3)}deg)`;
+                struggleMotionTimer = gameRequestAnimationFrame(draw);
+            };
+            draw();
+            struggleMotion.hidden = false;
+            gameScreen.classList.add("has-struggle-motion");
+        }, 0);
+    });
+}
 let struggleAudioContext = null;
 let dodgeSoundContext = null;
+const battleAudioSources = new Set();
+function trackBattleAudio(source) {
+    battleAudioSources.add(source);
+    source.addEventListener("ended", () => battleAudioSources.delete(source), { once: true });
+}
+function stopBattleAudio() {
+    for (const source of battleAudioSources) {
+        try { source.stop(); } catch (_) { /* 再生終了済みの場合は何もしない。 */ }
+    }
+    battleAudioSources.clear();
+}
 let struggleMusicTimer = null;
 let struggleMusicStep = 0;
 const matchState = {
-    remainingMs: matchDuration, lastTickAt: performance.now(), clockTimer: null,
+    remainingMs: matchDuration, lastTickAt: gameNow(), clockTimer: null,
     finished: false, winner: null, reason: null, generation: 0,
     finishTimer: null, resultTimer: null,
 };
@@ -359,11 +525,14 @@ const openingState = {
 };
 
 function unlockDodgeSound() {
+    if (gamePaused) return;
     try {
         const AudioContextClass = window.AudioContext || window.webkitAudioContext;
         if (!AudioContextClass) return;
         if (!dodgeSoundContext) dodgeSoundContext = new AudioContextClass();
-        if (dodgeSoundContext.state === "suspended") dodgeSoundContext.resume().catch(() => {});
+        if (dodgeSoundContext.state === "suspended") dodgeSoundContext.resume().then(() => {
+            if (gamePaused) dodgeSoundContext.suspend().catch(() => {});
+        }).catch(() => {});
     } catch (error) { /* 音声が使えない場合も判定には影響させない。 */ }
 }
 
@@ -372,6 +541,7 @@ function playDodgeSuccessSound() {
     try {
         const now = dodgeSoundContext.currentTime;
         const oscillator = dodgeSoundContext.createOscillator();
+        trackBattleAudio(oscillator);
         const gain = dodgeSoundContext.createGain();
         oscillator.type = "sine";
         oscillator.frequency.setValueAtTime(650, now);
@@ -385,15 +555,15 @@ function playDodgeSuccessSound() {
     } catch (error) { /* 音声は表示・判定と独立させる。 */ }
 }
 
-window.addEventListener("pointerdown", unlockDodgeSound, { once: true });
-window.addEventListener("keydown", unlockDodgeSound, { once: true });
-window.addEventListener("wheel", unlockDodgeSound, { once: true, passive: true });
+window.addEventListener("pointerdown", unlockDodgeSound);
+window.addEventListener("keydown", unlockDodgeSound);
+window.addEventListener("wheel", unlockDodgeSound, { passive: true });
 
 function configureStage(index) {
     stageIndex = index;
     const stage = stages[index];
     cpuAi = cpuProfiles[stage.rank];
-    struggleCpuProfile = struggleCpuProfiles[stage.rank];
+    struggleCpuProfile = cpuAi.struggle;
     const cpuAssets = [
         { folder: "1_Normal", stand: "Stand_enemy.png", roar: "Roar_1.png", leftPunch: "Punch_Left_1.png", rightPunch: "Punch_Right_enemy.png", leftDodge: "Dodge_Left_enemy.png", rightDodge: "Dodge_Right_enemy.png", pickup: "Pick up_1.png", sit: "Sit_1.png", sleep: "Sleep1_enemy.png", sleep2: "Sleep2_enemy.png", eat1: "Eat_1.png", eat2: "Eat_2.png" },
         { folder: "2_Army", stand: "Stand_enemy2.png", roar: "Roar_enemy2.png", leftPunch: "Punch_left_enemy2.png", rightPunch: "Punch_Right_enemy2.png", leftDodge: "Dodge_Left_enemy2.png", rightDodge: "Dodge_Right_enemy2.png", pickup: "Pick up_enemy2.png", sit: "Sit_enemy2.png", sleep: "Sleep_enemy2.png", sleep2: "Sleep2_enemy2.png", eat1: "Eat_1_enemy2.png", eat2: "Eat_2_enemy2.png" },
@@ -416,11 +586,15 @@ function configureStage(index) {
     };
     prepareCpuMotionImages(cpuImages.afterimage);
     gameScreen.style.backgroundImage = `url("assets/backgrounds/背景_${stage.background}.png")`;
-    stageLabel.src = `assets/stage/${stage.label}`;
+    stageLabel.src = `assets/logo/${stage.label}`;
     stageLabel.alt = stage.name;
 }
 
 function showTitle(message) {
+    pendingResultAdvance = null;
+    resultPrompt.hidden = true;
+    carrotState.repickupBlockedUntil.player = 0;
+    carrotState.repickupBlockedUntil.cpu = 0;
     startLabel.hidden = true;
     resultLabel.hidden = true;
     scoreScreen.hidden = true;
@@ -485,7 +659,7 @@ function showRanking() {
     titleScreen.hidden = true;
     entryScreen.hidden = true;
     rankingList.textContent = "";
-    const records = sortRecords(loadRecords()).slice(0, 1);
+    const records = sortRecords(loadRecords());
     if (!records.length) rankingList.textContent = "まだレコードがありません";
     records.forEach((record, index) => {
         const row = document.createElement("div");
@@ -502,10 +676,10 @@ function showRanking() {
 }
 
 function clearOpeningTimers() {
-    clearTimeout(openingState.adjudicationTimer);
+    gameClearTimeout(openingState.adjudicationTimer);
     openingState.adjudicationTimer = null;
     openingState.pendingHits.clear();
-    clearTimeout(openingState.feedbackTimer);
+    gameClearTimeout(openingState.feedbackTimer);
     openingState.feedbackTimer = null;
     firstHitLabel.hidden = true;
 }
@@ -517,7 +691,7 @@ function releaseOpeningClaim(owner) {
 function finishOpening() {
     openingState.active = false;
     openingState.claimant = null;
-    clearTimeout(openingState.adjudicationTimer);
+    gameClearTimeout(openingState.adjudicationTimer);
     openingState.adjudicationTimer = null;
     openingState.pendingHits.clear();
 }
@@ -527,7 +701,7 @@ function recordOpeningHit(attacker) {
     openingState.pendingHits.add(attacker);
     if (openingState.adjudicationTimer !== null) return;
     const round = matchState.generation;
-    openingState.adjudicationTimer = setTimeout(() => {
+    openingState.adjudicationTimer = gameSetTimeout(() => {
         openingState.adjudicationTimer = null;
         if (matchState.finished || round !== matchState.generation || !openingState.active ||
             openingState.claimant || carrotState.holder !== "ground") {
@@ -539,8 +713,8 @@ function recordOpeningHit(attacker) {
         if (!winner) return; // 同じ判定窓で双方が命中した場合は次のHITを待つ。
         openingState.claimant = winner;
         firstHitLabel.hidden = false;
-        clearTimeout(openingState.feedbackTimer);
-        openingState.feedbackTimer = setTimeout(() => {
+        gameClearTimeout(openingState.feedbackTimer);
+        openingState.feedbackTimer = gameSetTimeout(() => {
             if (round !== matchState.generation) return;
             firstHitLabel.hidden = true;
             openingState.feedbackTimer = null;
@@ -555,19 +729,19 @@ function renderMatchClock() {
 }
 
 function stopMatchClock() {
-    clearInterval(matchState.clockTimer);
+    gameClearInterval(matchState.clockTimer);
     matchState.clockTimer = null;
 }
 
 function startMatchClock() {
     if (matchState.finished || matchState.clockTimer) return;
-    matchState.lastTickAt = performance.now();
-    matchState.clockTimer = setInterval(tickMatchClock, 50);
+    matchState.lastTickAt = gameNow();
+    matchState.clockTimer = gameSetInterval(tickMatchClock, 50);
 }
 
 function tickMatchClock() {
     if (matchState.finished || struggleState.active) return;
-    const now = performance.now();
+    const now = gameNow();
     updateEatingProgress();
     if (matchState.finished) return; // 同時成立時は食事による勝利が先。
     matchState.remainingMs = Math.max(0, matchState.remainingMs - (now - matchState.lastTickAt));
@@ -581,6 +755,8 @@ function tickMatchClock() {
 }
 
 function stopBattleActions() {
+    stopBattleAudio();
+    gameScreen.classList.remove("is-result-player", "is-result-cpu");
     struggleLockUntil.player = 0;
     struggleLockUntil.cpu = 0;
     cancelPoseVisual();
@@ -593,68 +769,69 @@ function stopBattleActions() {
     clearTwoPlayerInput();
     playerKeyboardKeys.clear();
     cpuMouseButtons.clear();
-    clearTimeout(cpuMouseRoarTimer);
+    gameClearTimeout(cpuMouseRoarTimer);
     cpuMouseRoarTimer = null;
-    clearTimeout(playerKeyboardRoarTimer);
+    gameClearTimeout(playerKeyboardRoarTimer);
     playerKeyboardRoarTimer = null;
     clearOpeningTimers();
     clearPendingRoar();
-    clearTimeout(punchTimer);
+    gameClearTimeout(punchTimer);
     punchTimer = null;
     punchPhase = null;
     punchGeneration += 1;
-    clearTimeout(dodgeTimer);
+    gameClearTimeout(dodgeTimer);
     dodgeTimer = null;
-    clearTimeout(dodgeVisualTimer);
+    gameClearTimeout(dodgeVisualTimer);
     dodgeVisualTimer = null;
     dodgeVisualGeneration += 1;
     dodgePhase = null;
     dodgeDirection = null;
     dodgeGeneration += 1;
-    clearTimeout(standUpTimer);
+    gameClearTimeout(standUpTimer);
     standUpTimer = null;
     standingUp = false;
     standUpGeneration += 1;
-    clearTimeout(pickupTimer);
+    gameClearTimeout(pickupTimer);
     pickupTimer = null;
     pickupInProgress = false;
     pickupGeneration += 1;
     actionInProgress = false;
     pressedPunchButtons.clear();
     queuedPlayerPunch = null;
-    clearTimeout(rightPunchHoldTimer);
+    gameClearTimeout(rightPunchHoldTimer);
     rightPunchHoldTimer = null;
-    clearTimeout(fatigueTimer);
+    gameClearTimeout(fatigueTimer);
     fatigueTimer = null;
-    clearTimeout(cpuState.fatigueTimer);
+    gameClearTimeout(cpuState.fatigueTimer);
     cpuState.fatigueTimer = null;
-    clearTimeout(cpuState.pickupTimer);
+    gameClearTimeout(cpuState.pickupTimer);
     cpuState.pickupTimer = null;
     cpuState.pickupGeneration += 1;
     cpuState.punchGeneration += 1;
     cpuState.dodgeGeneration += 1;
     cpuState.standUpGeneration += 1;
     cpuState.dodgeDirection = null;
-    clearTimeout(struggleState.finishTimer);
-    clearInterval(struggleState.displayTimer);
-    clearTimeout(struggleState.cpuTimer);
+    gameClearTimeout(struggleState.finishTimer);
+    gameClearInterval(struggleState.displayTimer);
+    gameClearTimeout(struggleState.cpuTimer);
     struggleState.finishTimer = null;
     struggleState.displayTimer = null;
     struggleState.cpuTimer = null;
     struggleState.active = false;
     struggleState.generation += 1;
+    stopStruggleMotion();
     stopStruggleMusic();
     struggleUi.hidden = true;
     gameScreen.classList.remove("is-struggling");
     clearRoarWarning();
-    clearTimeout(roarState.effectTimer);
+    gameClearTimeout(roarState.effectTimer);
     roarState.effectTimer = null;
     roarState.phase = null;
     roarState.attacker = null;
     roarState.generation += 1;
     roarInProgress = false;
-    clearTimeout(cpuHitEffectTimer);
-    clearTimeout(playerHitEffectTimer);
+    gameClearTimeout(cpuHitEffectTimer);
+    gameClearTimeout(playerHitEffectTimer);
     cpuHitEffectTimer = null;
     playerHitEffectTimer = null;
     cpu.classList.remove("is-hit", "is-roar-hit");
@@ -667,8 +844,8 @@ function stopBattleActions() {
 function finishMatch(winner, reason) {
     if (matchState.finished) return false;
     if (matchState.clockTimer && !struggleState.active) {
-        matchState.remainingMs = Math.max(0, matchState.remainingMs - (performance.now() - matchState.lastTickAt));
-        matchState.lastTickAt = performance.now();
+        matchState.remainingMs = Math.max(0, matchState.remainingMs - (gameNow() - matchState.lastTickAt));
+        matchState.lastTickAt = gameNow();
     }
     if (gameMode === "cpu") {
         matchScore.result = calculateStageScore(winner, matchState.remainingMs, matchScore.hitsTaken, matchScore.punchesLanded);
@@ -687,36 +864,65 @@ function finishMatch(winner, reason) {
     showCpuCurrentState();
     finishLabel.hidden = false;
     resultLabel.hidden = true;
+    resultPrompt.hidden = true;
+    pendingResultAdvance = null;
     const generation = matchState.generation;
-    matchState.finishTimer = setTimeout(() => {
+    matchState.finishTimer = gameSetTimeout(() => {
         if (!matchState.finished || generation !== matchState.generation) return;
         finishLabel.hidden = true;
-        resultLabel.textContent = gameMode === "2p" ? (winner === "player" ? "1P WIN" : winner === "cpu" ? "2P WIN" : "DRAW") :
-            winner === "player" ? "WIN" : winner === "cpu" ? "LOSE" : "DRAW";
         resultLabel.dataset.result = winner === "player" ? "win" : winner === "cpu" ? "lose" : "draw";
+        resultText.textContent = winner === null ? "DRAW" : "";
+        resultImage.hidden = winner === null;
+        if (winner !== null) {
+            resultImage.src = winner === "player" ? "assets/logo/WIN.png" : "assets/logo/LOSS.png";
+            resultImage.alt = gameMode === "2p" ? (winner === "player" ? "1P WIN" : "2P WIN") : (winner === "player" ? "WIN" : "LOSS");
+            gameScreen.classList.add(winner === "player" ? "is-result-player" : "is-result-cpu");
+            if (winner === "player") showPlayerImage("assets/characters/cpu/1_Normal/eat/Eat_1.png");
+            else cpu.src = cpuImages.eat.standing;
+        }
         resultLabel.hidden = false;
-        matchState.resultTimer = setTimeout(() => {
+        const advanceResult = () => {
             if (generation !== matchState.generation) return;
             resultLabel.hidden = true;
+            gameScreen.classList.remove("is-result-player", "is-result-cpu");
             if (gameMode === "2p") {
                 showTitle("2P対戦終了！");
-            } else if (winner === "player") {
-                showStageScore();
             } else if (winner === null) {
                 startStage(stageIndex);
             } else {
-                showTitle("連戦終了　また挑戦してね！");
+                showStageScore();
             }
-        }, resultDisplayDuration);
+        };
+        const allCleared = gameMode === "cpu" && winner === "player" && stageIndex === stages.length - 1 &&
+            runScore.stages.length === stages.length && stages.every((_, index) => runScore.stages[index]?.victory > 0);
+        if (winner === null) {
+            // Draws keep their existing automatic restart behavior.
+            matchState.resultTimer = gameSetTimeout(advanceResult, resultDisplayDuration);
+        } else {
+            resultPrompt.hidden = false;
+            pendingResultAdvance = () => {
+                if (generation !== matchState.generation) return;
+                if (!allCleared) { transitionScreen(advanceResult); return; }
+                transitionScreen(() => {
+                    if (generation !== matchState.generation) return;
+                    resultLabel.dataset.result = "congratulation";
+                    resultImage.src = "assets/logo/Congratulation!!.png";
+                    resultImage.alt = "Congratulation!!";
+                    matchState.resultTimer = gameSetTimeout(() => transitionScreen(advanceResult), resultDisplayDuration);
+                });
+            };
+        }
     }, finishDisplayDuration);
     return true;
 }
 
 function startStage(index) {
+    pendingResultAdvance = null;
+    resultPrompt.hidden = true;
     stopMatchClock();
     stopBattleActions();
-    clearTimeout(matchState.finishTimer);
-    clearTimeout(matchState.resultTimer);
+    gameClearTimeout(matchState.finishTimer);
+    gameClearTimeout(matchState.resultTimer);
     matchState.finishTimer = null;
     matchState.resultTimer = null;
     matchState.generation += 1;
@@ -730,7 +936,8 @@ function startStage(index) {
     matchState.remainingMs = matchDuration;
     finishLabel.hidden = true;
     resultLabel.hidden = true;
-    resultLabel.textContent = "";
+    resultText.textContent = "";
+    resultImage.hidden = true;
     resultLabel.removeAttribute("data-result");
     carrotState.holder = "ground";
     carrotState.eaten.player = 0;
@@ -761,17 +968,16 @@ function startStage(index) {
     cpuState.fatigued = false;
     cpuState.naturalRecoveryElapsed = 0;
     cpuState.sleepRecoveryElapsed = 0;
-    cpuState.nextDecisionAt = performance.now() + 500;
-    cpuState.nextRoarDecisionAt = performance.now() + 500;
-    cpuState.nextPickupAt = performance.now() +
-        cpuRandomBetween(cpuAi.pickupDelayMin, cpuAi.pickupDelayMax);
+    cpuState.nextDecisionAt = gameNow() + 500;
+    cpuState.nextRoarDecisionAt = gameNow() + 500;
+    cpuState.nextPickupAt = gameNow() + cpuPickupDelay();
     cpuState.sitUntil = 0;
     struggleState.playerGood = 0;
     struggleState.cpuGood = 0;
     struggleState.lastPlayerButton = null;
     struggleState.lastCpuButton = null;
     struggleState.endsAt = 0;
-    lastEatingUpdate = performance.now();
+    lastEatingUpdate = gameNow();
     lastStaminaUpdate = lastEatingUpdate;
     cpuState.lastStaminaUpdate = lastEatingUpdate;
     setStamina(maxStamina);
@@ -786,26 +992,26 @@ function startStage(index) {
     startLabel.hidden = true;
     void startLabel.offsetWidth; // 同じ演出を途中で再開した場合もアニメーションを先頭から再生する。
     startLabel.dataset.phase = "stage";
-    startImage.src = `assets/stage/${stages[index].label}`;
+    startImage.src = `assets/logo/${stages[index].label}`;
     startImage.alt = stages[index].name;
     startLabel.hidden = false;
     const generation = matchState.generation;
-    matchState.finishTimer = setTimeout(() => {
+    matchState.finishTimer = gameSetTimeout(() => {
         if (generation !== matchState.generation) return;
         startLabel.dataset.phase = "fight";
-        startImage.src = "assets/stage/FIGHT.png";
+        startImage.src = "assets/logo/FIGHT!!.png";
         startImage.alt = "FIGHT!";
-        matchState.finishTimer = setTimeout(() => {
+        matchState.finishTimer = gameSetTimeout(() => {
             if (generation !== matchState.generation) return;
             startLabel.hidden = true;
             matchState.finishTimer = null;
-            const now = performance.now();
+            const now = gameNow();
             lastEatingUpdate = now;
             lastStaminaUpdate = now;
             cpuState.lastStaminaUpdate = now;
             cpuState.nextDecisionAt = now + 500;
             cpuState.nextRoarDecisionAt = now + 500;
-            cpuState.nextPickupAt = now + cpuRandomBetween(cpuAi.pickupDelayMin, cpuAi.pickupDelayMax);
+            cpuState.nextPickupAt = now + cpuPickupDelay();
             matchState.finished = false;
             startMatchClock();
         }, fightIntroDuration);
@@ -820,7 +1026,7 @@ function receiveCpuPunchHit(punchId, attackDirection) {
     if (punchId !== punchGeneration || cpuState.lastResolvedPunch === punchId) return false;
 
     cpuState.lastResolvedPunch = punchId;
-    if (performance.now() < cpuState.punchInvulnerableUntil) return false;
+    if (gameNow() < cpuState.punchInvulnerableUntil) return false;
     if (registerCpuDodge(attackDirection)) {
         recoverCpuDodge();
         playDodgeSuccessSound();
@@ -834,17 +1040,16 @@ function receiveCpuPunchHit(punchId, attackDirection) {
     matchScore.punchesLanded += 1;
     if (cpuState.mode === "picking") cancelCpuPickup();
     if (cpuState.mode === "sleeping" && ++cpuState.sleepHitCount >= 3) startCpuStandUp();
-    const carrotDropHits = cpuState.mode === "sittingEating" ? 2 : 3;
     cpuState.punchHitCount += 1;
     changeCpuStamina(-hitStaminaCost);
 
-    clearTimeout(cpuHitEffectTimer);
+    gameClearTimeout(cpuHitEffectTimer);
     cpu.classList.remove("is-hit");
     cpuHitMark.classList.remove("is-visible");
     void cpu.offsetWidth;
     cpu.classList.add("is-hit");
     cpuHitMark.classList.add("is-visible");
-    cpuHitEffectTimer = setTimeout(() => {
+    cpuHitEffectTimer = gameSetTimeout(() => {
         updateEatingProgress();
         cpu.classList.remove("is-hit");
         cpuHitMark.classList.remove("is-visible");
@@ -872,8 +1077,11 @@ function addCarrotEaten(eater, amount) {
 }
 
 function updateEatingProgress() {
-    const now = performance.now();
-    const elapsedSeconds = (now - lastEatingUpdate) / 1000;
+    const now = gameNow();
+    // 遅れて時計が更新された場合も、制限時間を過ぎた食事は加算しない。
+    const eatingUntil = matchState.clockTimer && !struggleState.active
+        ? Math.min(now, matchState.lastTickAt + matchState.remainingMs) : now;
+    const elapsedSeconds = Math.max(0, eatingUntil - lastEatingUpdate) / 1000;
     lastEatingUpdate = now;
     if (matchState.finished || struggleState.active) return;
     if (playerState.hasCarrot && playerHitEffectTimer === null && !actionInProgress && !fatigued && !playerRoarStunned && !playerCounterStunned && carrotState.remaining > 0) {
@@ -902,7 +1110,7 @@ updateCarrotGauge();
 updateCarrotDisplay();
 
 function clearStaminaEffect(side) {
-    if (staminaEffectFrames[side] !== null) cancelAnimationFrame(staminaEffectFrames[side]);
+    if (staminaEffectFrames[side] !== null) gameCancelAnimationFrame(staminaEffectFrames[side]);
     staminaEffectFrames[side] = null;
     const element = staminaEffectElements[side];
     element.hidden = true;
@@ -920,7 +1128,7 @@ function playStaminaEffect(side) {
     element.style.opacity = "0";
     element.style.transform = `translate(-50%, ${settings.startY}px)`;
     element.hidden = false;
-    const started = performance.now();
+    const started = gameNow();
     const ease = (t) => t * t * (3 - 2 * t);
     const render = (now) => {
         const elapsed = now - started;
@@ -942,9 +1150,9 @@ function playStaminaEffect(side) {
         }
         element.style.opacity = String(opacity);
         element.style.transform = `translate(-50%, ${offset}px)`;
-        staminaEffectFrames[side] = requestAnimationFrame(render);
+        staminaEffectFrames[side] = gameRequestAnimationFrame(render);
     };
-    staminaEffectFrames[side] = requestAnimationFrame(render);
+    staminaEffectFrames[side] = gameRequestAnimationFrame(render);
 }
 
 function setStamina(value, triggerFatigue = true) {
@@ -961,7 +1169,7 @@ function setStamina(value, triggerFatigue = true) {
 }
 
 function updateStaminaRecovery() {
-    const now = performance.now();
+    const now = gameNow();
     const elapsed = now - lastStaminaUpdate;
     lastStaminaUpdate = now;
     if (matchState.finished || struggleState.active) return;
@@ -997,24 +1205,24 @@ function enterFatigue() {
     fatigued = true;
     naturalRecoveryElapsed = 0;
     sleepRecoveryElapsed = 0;
-    clearTimeout(fatigueTimer);
+    gameClearTimeout(fatigueTimer);
     playerState.mode = playerState.hasCarrot ? "eating" : "normal";
     playerState.sleepHitCount = 0;
     updateCarrotDisplay();
     if (!actionInProgress) showCurrentState();
     const round = matchState.generation;
-    fatigueTimer = setTimeout(() => {
+    fatigueTimer = gameSetTimeout(() => {
         if (matchState.finished || round !== matchState.generation) return;
         fatigued = false;
         fatigueTimer = null;
-        lastStaminaUpdate = performance.now();
+        lastStaminaUpdate = gameNow();
         setStamina(fatigueRecoveryStamina);
         if (!actionInProgress) showCurrentState();
     }, fatigueDuration);
 }
 
 setStamina(stamina);
-setInterval(updateStaminaRecovery, 100);
+gameSetInterval(updateStaminaRecovery, 100);
 
 function setRoarGauge(value) {
     roarGauge = Math.max(0, Math.min(100, value));
@@ -1031,7 +1239,7 @@ setCpuRoarGauge(cpuState.roarGauge);
 // 開発確認用。ブラウザのコンソールから呼び出し、ゲーム操作には割り当てない。
 window.debugFillPlayerRoarGauge = () => setRoarGauge(100);
 
-setInterval(() => {
+gameSetInterval(() => {
     if (!matchState.finished && !fatigued && playerState.rapidRoarRecovery && roarGauge < 100) {
         setRoarGauge(roarGauge + 2);
     }
@@ -1051,7 +1259,7 @@ function showCurrentState() {
 
 function stopEatingVisual() {
     if (eatingVisualFrame !== null) {
-        cancelAnimationFrame(eatingVisualFrame);
+        gameCancelAnimationFrame(eatingVisualFrame);
         eatingVisualFrame = null;
         player.style.transform = "";
     }
@@ -1064,9 +1272,9 @@ function syncEatingVisual() {
 
 function cancelPoseVisual() {
     stopEatingVisual();
-    clearTimeout(poseVisualTimer);
+    gameClearTimeout(poseVisualTimer);
     poseVisualTimer = null;
-    if (poseVisualFrame !== null) cancelAnimationFrame(poseVisualFrame);
+    if (poseVisualFrame !== null) gameCancelAnimationFrame(poseVisualFrame);
     poseVisualFrame = null;
     if (sleepingBubbleLayer) sleepingBubbleLayer.remove();
     sleepingBubbleLayer = null;
@@ -1078,7 +1286,7 @@ function cancelPoseVisual() {
 function playInterpolatedPose(motion, initialImage, onComplete, reverse = false) {
     cancelPoseVisual();
     const generation = poseVisualGeneration;
-    const startedAt = performance.now();
+    const startedAt = gameNow();
     showPlayerImage(initialImage);
     player.style.transformOrigin = `${motion.originX}% ${motion.originY}%`;
     const render = (now) => {
@@ -1090,7 +1298,7 @@ function playInterpolatedPose(motion, initialImage, onComplete, reverse = false)
         const scale = 1 + (motion.scaleY - 1) * eased;
         const down = motion.moveDown * eased;
         player.style.transform = `translateY(${down}cqh) rotate(${angle}deg) scaleY(${scale})`;
-        if (progress < 1) poseVisualFrame = requestAnimationFrame(render);
+        if (progress < 1) poseVisualFrame = gameRequestAnimationFrame(render);
         else {
             poseVisualFrame = null;
             player.style.transform = "";
@@ -1099,7 +1307,7 @@ function playInterpolatedPose(motion, initialImage, onComplete, reverse = false)
         }
     };
     if (reverse) render(startedAt);
-    else poseVisualFrame = requestAnimationFrame(render);
+    else poseVisualFrame = gameRequestAnimationFrame(render);
 }
 
 function startSleepBreathing() {
@@ -1120,7 +1328,7 @@ function startSleepBreathing() {
     player.style.transformOrigin = origin;
     sleepingBubbleLayer.style.transformOrigin = origin;
     const generation = poseVisualGeneration;
-    const startedAt = performance.now();
+    const startedAt = gameNow();
     const render = (now) => {
         if (generation !== poseVisualGeneration || matchState.finished || playerState.mode !== "sleeping" || standingUp) return;
         const phase = (now - startedAt) * 2 * Math.PI / sleepingMotion.breathPeriod;
@@ -1133,10 +1341,10 @@ function startSleepBreathing() {
         sleepingBubbleLayer.style.transform = transform;
         const bubbleScale = sleepingMotion.bubbleScaleMin + (sleepingMotion.bubbleScaleMax - sleepingMotion.bubbleScaleMin) * eased;
         bubble.style.transform = `scale(${bubbleScale})`;
-        poseVisualFrame = requestAnimationFrame(render);
+        poseVisualFrame = gameRequestAnimationFrame(render);
     };
     bubble.style.transform = `scale(${sleepingMotion.bubbleScaleMin})`;
-    poseVisualFrame = requestAnimationFrame(render);
+    poseVisualFrame = gameRequestAnimationFrame(render);
 }
 
 function startSleepVisual() {
@@ -1148,7 +1356,7 @@ function playRoarVisual() {
     playInterpolatedPose(roarMotion, normalImage, () => {
         showPlayerImage(roarImage);
         const generation = poseVisualGeneration;
-        const startedAt = performance.now();
+        const startedAt = gameNow();
         const shake = (now) => {
             if (generation !== poseVisualGeneration || matchState.finished) return;
             const elapsed = now - startedAt;
@@ -1160,9 +1368,9 @@ function playRoarVisual() {
             }
             const x = Math.sin(elapsed * 2 * Math.PI / roarMotion.shakePeriod) * roarMotion.shakePx;
             player.style.transform = `translateX(${x}px)`;
-            poseVisualFrame = requestAnimationFrame(shake);
+            poseVisualFrame = gameRequestAnimationFrame(shake);
         };
-        poseVisualFrame = requestAnimationFrame(shake);
+        poseVisualFrame = gameRequestAnimationFrame(shake);
     });
 }
 
@@ -1182,7 +1390,7 @@ function setCarrotHolder(holder) {
     if (holder !== "ground" && isStruggleLocked(holder)) return;
     if (holder === "player" && (fatigued || playerRoarStunned || playerCounterStunned)) return;
     if (holder !== "ground" && (carrotState.holder !== "ground" ||
-        performance.now() < carrotState.repickupBlockedUntil[holder])) return;
+        gameNow() < carrotState.repickupBlockedUntil[holder])) return;
     if (holder === "cpu" && (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned ||
         (cpuState.mode !== "normal" && cpuState.mode !== "picking"))) return;
     if (pickupInProgress && holder !== "ground") cancelPickup();
@@ -1220,7 +1428,8 @@ function setCarrotHolder(holder) {
 function dropCarrot(holder, cause) {
     if (carrotState.holder !== holder) return false;
     setCarrotHolder("ground");
-    const now = performance.now();
+    if (carrotState.holder !== "ground") return false;
+    const now = gameNow();
     carrotState.repickupBlockedUntil[holder] = now + carrotRepickupDelay;
     if (cause === "punch") {
         if (holder === "player") playerState.punchInvulnerableUntil = now + punchInvulnerabilityDuration;
@@ -1264,7 +1473,7 @@ function recordSleepHit() {
 // CPUパンチの接触時にも開発用の被弾テストにも共通利用する。
 function receivePlayerPunchHit(attackDirection) {
     if (matchState.finished || struggleState.active) return false;
-    if (performance.now() < playerState.punchInvulnerableUntil) return false;
+    if (gameNow() < playerState.punchInvulnerableUntil) return false;
     if (registerSuccessfulDodge(attackDirection)) {
         recoverPlayerDodge();
         playDodgeSuccessSound();
@@ -1283,7 +1492,7 @@ function receivePlayerPunchHit(attackDirection) {
         else showCurrentState();
     }
     if (dodgePhase !== null) {
-        clearTimeout(dodgeVisualTimer);
+        gameClearTimeout(dodgeVisualTimer);
         dodgeVisualTimer = null;
         dodgeVisualGeneration += 1;
         clearMotionVisual();
@@ -1291,10 +1500,9 @@ function receivePlayerPunchHit(attackDirection) {
     }
     if (pickupInProgress) cancelPickup();
     recordSleepHit();
-    const carrotDropHits = playerState.mode === "sittingEating" && !standingUp ? 2 : 3;
     changeStamina(-hitStaminaCost);
     if (playerState.hasCarrot && ++playerState.carrotHitCount >= carrotDropHits) dropCarrot("player", "punch");
-    clearTimeout(playerHitEffectTimer);
+    gameClearTimeout(playerHitEffectTimer);
     player.classList.remove("is-hit");
     carrot.classList.remove("is-hit");
     playerHitMark.classList.remove("is-visible");
@@ -1302,7 +1510,7 @@ function receivePlayerPunchHit(attackDirection) {
     player.classList.add("is-hit");
     if (carrotState.holder === "player") carrot.classList.add("is-hit");
     playerHitMark.classList.add("is-visible");
-    playerHitEffectTimer = setTimeout(() => {
+    playerHitEffectTimer = gameSetTimeout(() => {
         updateEatingProgress();
         player.classList.remove("is-hit");
         carrot.classList.remove("is-hit");
@@ -1345,7 +1553,7 @@ function playAction(image, compactPose = false, duration = roarDuration, onCompl
     actionInProgress = true;
     showPlayerImage(image, compactPose);
     const round = matchState.generation;
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (matchState.finished || round !== matchState.generation) return;
         updateEatingProgress();
         if (matchState.finished) return;
@@ -1368,7 +1576,7 @@ function startStandUp() {
     const generation = ++standUpGeneration;
     updateCarrotDisplay();
     playPoseVisual(standingFrames);
-    standUpTimer = setTimeout(() => {
+    standUpTimer = gameSetTimeout(() => {
         if (generation !== standUpGeneration) return;
         cancelPoseVisual();
         updateEatingProgress();
@@ -1386,7 +1594,7 @@ function startStandUp() {
 
 function cancelStandUp() {
     cancelPoseVisual();
-    clearTimeout(standUpTimer);
+    gameClearTimeout(standUpTimer);
     standUpGeneration += 1;
     standUpTimer = null;
     standingUp = false;
@@ -1405,7 +1613,7 @@ function startDodge(direction) {
     dodgePhase = "start";
     updateCarrotDisplay();
     dodgeDirection = direction;
-    dodgeStartedAt = performance.now();
+    dodgeStartedAt = gameNow();
     dodgeRecovered = false;
     changeStamina(-dodgeStaminaCost);
     dodgeCausedFatigue = fatigued && stamina === 0;
@@ -1414,14 +1622,14 @@ function startDodge(direction) {
     const motion = dodgeMotions[direction];
     const isVisualCurrent = () => generation === dodgeGeneration && visualGeneration === dodgeVisualGeneration && !matchState.finished;
     animateMotionVisual(motion, false, generation, isVisualCurrent);
-    dodgeVisualTimer = setTimeout(() => {
+    dodgeVisualTimer = gameSetTimeout(() => {
         if (!isVisualCurrent()) return;
         clearMotionVisual();
         showPlayerImage(dodgeImages[direction], true, false, motion.endPosition);
-        dodgeVisualTimer = setTimeout(() => {
+        dodgeVisualTimer = gameSetTimeout(() => {
             if (!isVisualCurrent()) return;
             animateMotionVisual(motion, true, generation, isVisualCurrent);
-            dodgeVisualTimer = setTimeout(() => {
+            dodgeVisualTimer = gameSetTimeout(() => {
                 if (!isVisualCurrent()) return;
                 clearMotionVisual();
                 dodgeVisualTimer = null;
@@ -1429,13 +1637,13 @@ function startDodge(direction) {
             }, motion.recovery);
         }, motion.contact);
     }, motion.windup);
-    dodgeTimer = setTimeout(() => {
+    dodgeTimer = gameSetTimeout(() => {
         if (generation !== dodgeGeneration) return;
         dodgePhase = "pose";
-        dodgeTimer = setTimeout(() => {
+        dodgeTimer = gameSetTimeout(() => {
             if (generation !== dodgeGeneration) return;
             dodgePhase = "recovery";
-            dodgeTimer = setTimeout(() => {
+            dodgeTimer = gameSetTimeout(() => {
                 if (generation !== dodgeGeneration) return;
                 updateEatingProgress();
                 if (matchState.finished) return;
@@ -1452,8 +1660,8 @@ function startDodge(direction) {
 }
 
 function cancelDodge() {
-    clearTimeout(dodgeTimer);
-    clearTimeout(dodgeVisualTimer);
+    gameClearTimeout(dodgeTimer);
+    gameClearTimeout(dodgeVisualTimer);
     dodgeVisualTimer = null;
     dodgeVisualGeneration += 1;
     clearMotionVisual();
@@ -1473,7 +1681,7 @@ function startCpuDodge(direction) {
     stopCpuPose();
     cpuState.mode = "dodging";
     cpuState.dodgeDirection = direction;
-    cpuState.dodgeStartedAt = performance.now();
+    cpuState.dodgeStartedAt = gameNow();
     cpuState.dodgeRecovered = false;
     changeCpuStamina(-dodgeStaminaCost);
     cpuState.dodgeCausedFatigue = cpuState.fatigued && cpuState.stamina === 0;
@@ -1482,15 +1690,15 @@ function startCpuDodge(direction) {
     motion.windupHold = dodgeTiming.hold;
     const isVisualCurrent = () => generation === cpuState.dodgeGeneration && !matchState.finished;
     animateMotionVisual(motion, false, generation, isVisualCurrent, cpuVisual);
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (generation !== cpuState.dodgeGeneration) return;
         clearMotionVisual(cpuVisual);
         cpu.src = cpuImages.dodge[direction];
-        setTimeout(() => {
+        gameSetTimeout(() => {
             if (generation !== cpuState.dodgeGeneration) return;
             showCpuCurrentState();
             animateMotionVisual(motion, true, generation, isVisualCurrent, cpuVisual);
-            setTimeout(() => {
+            gameSetTimeout(() => {
                 if (generation !== cpuState.dodgeGeneration) return;
                 clearMotionVisual(cpuVisual);
                 cpuState.mode = cpuState.fatigued ? "fatigued" :
@@ -1504,7 +1712,7 @@ function startCpuDodge(direction) {
 
 function registerCpuDodge(attackDirection) {
     return cpuState.mode === "dodging" &&
-        performance.now() - cpuState.dodgeStartedAt < dodgeDurations.start + dodgeDurations.pose &&
+        gameNow() - cpuState.dodgeStartedAt < dodgeDurations.start + dodgeDurations.pose &&
         dodgeDirectionForAttack[attackDirection] === cpuState.dodgeDirection;
 }
 
@@ -1512,10 +1720,10 @@ function recoverCpuDodge() {
     if (cpuState.dodgeRecovered) return;
     cpuState.dodgeRecovered = true;
     if (cpuState.dodgeCausedFatigue && cpuState.fatigued) {
-        clearTimeout(cpuState.fatigueTimer);
+        gameClearTimeout(cpuState.fatigueTimer);
         cpuState.fatigueTimer = null;
         cpuState.fatigued = false;
-        cpuState.lastStaminaUpdate = performance.now();
+        cpuState.lastStaminaUpdate = gameNow();
     }
     cpuState.dodgeCausedFatigue = false;
     setCpuStamina(cpuState.stamina + dodgeSuccessRecovery, false);
@@ -1525,17 +1733,17 @@ function recoverPlayerDodge() {
     if (dodgeRecovered) return;
     dodgeRecovered = true;
     if (dodgeCausedFatigue && fatigued) {
-        clearTimeout(fatigueTimer);
+        gameClearTimeout(fatigueTimer);
         fatigueTimer = null;
         fatigued = false;
-        lastStaminaUpdate = performance.now();
+        lastStaminaUpdate = gameNow();
     }
     dodgeCausedFatigue = false;
     setStamina(stamina + dodgeSuccessRecovery, false);
 }
 
 function registerSuccessfulDodge(attackDirection) {
-    const withinWindow = performance.now() - dodgeStartedAt < dodgeDurations.start + dodgeDurations.pose;
+    const withinWindow = gameNow() - dodgeStartedAt < dodgeDurations.start + dodgeDurations.pose;
     if (!withinWindow || (dodgePhase !== "start" && dodgePhase !== "pose") ||
         dodgeDirectionForAttack[attackDirection] !== dodgeDirection) return false;
 
@@ -1546,8 +1754,14 @@ function cpuRandomBetween(min, max) {
     return min + Math.random() * (max - min);
 }
 
+function cpuPickupDelay() {
+    // 2P側の自動取得は難易度調整の対象外。
+    return gameMode === "2p" ? cpuRandomBetween(50, 200) :
+        cpuRandomBetween(cpuAi.pickupDelayMin, cpuAi.pickupDelayMax);
+}
+
 function updateStruggleDisplay() {
-    struggleTime.textContent = String(Math.max(0, Math.ceil((struggleState.endsAt - performance.now()) / 1000)));
+    struggleTime.textContent = String(Math.max(0, Math.ceil((struggleState.endsAt - gameNow()) / 1000)));
     strugglePlayerScore.textContent = String(struggleState.playerGood);
     struggleCpuScore.textContent = String(struggleState.cpuGood);
 }
@@ -1557,6 +1771,7 @@ function playStruggleMusicNote() {
     const notes = [392, 523.25, 587.33, 523.25, 440, 523.25, 659.25, 523.25];
     const now = struggleAudioContext.currentTime;
     const oscillator = struggleAudioContext.createOscillator();
+    trackBattleAudio(oscillator);
     const gain = struggleAudioContext.createGain();
     oscillator.type = "triangle";
     oscillator.frequency.value = notes[struggleMusicStep++ % notes.length];
@@ -1577,9 +1792,13 @@ function startStruggleMusic() {
         const generation = struggleState.generation;
         struggleAudioContext.resume().then(() => {
             if (!struggleState.active || generation !== struggleState.generation || struggleMusicTimer) return;
+            if (gamePaused) {
+                struggleAudioContext.suspend().catch(() => {});
+                return;
+            }
             struggleMusicStep = 0;
             playStruggleMusicNote();
-            struggleMusicTimer = setInterval(playStruggleMusicNote, 240);
+            struggleMusicTimer = gameSetInterval(playStruggleMusicNote, 240);
         }).catch(() => {});
     } catch (_) {
         // 音声出力が使えない環境でも競り合いの判定は継続する。
@@ -1587,12 +1806,12 @@ function startStruggleMusic() {
 }
 
 function stopStruggleMusic() {
-    clearInterval(struggleMusicTimer);
+    gameClearInterval(struggleMusicTimer);
     struggleMusicTimer = null;
 }
 
 function recordStrugglePlayerInput(button) {
-    if (!struggleState.active || performance.now() >= struggleState.endsAt ||
+    if (gamePaused || !struggleState.active || gameNow() >= struggleState.endsAt ||
         (button !== 0 && button !== 2)) return;
     startStruggleMusic();
     const good = struggleState.lastPlayerButton === null || struggleState.lastPlayerButton !== button;
@@ -1603,11 +1822,22 @@ function recordStrugglePlayerInput(button) {
     updateStruggleDisplay();
 }
 
+function recordStruggleSecondPlayerInput(button) {
+    if (gamePaused || !struggleState.active || gameMode !== "2p" || gameNow() >= struggleState.endsAt ||
+        (button !== 0 && button !== 2)) return;
+    const good = struggleState.lastCpuButton === null || struggleState.lastCpuButton !== button;
+    struggleState.lastCpuButton = button;
+    if (good) struggleState.cpuGood += 1;
+    struggleTwoPlayerFeedback.textContent = `2P ${good ? "GOOD" : "MISS"}`;
+    struggleTwoPlayerFeedback.className = `struggle-feedback ${good ? "good" : "miss"}`;
+    startStruggleMusic();
+    updateStruggleDisplay();
+}
 function scheduleStruggleCpuInput(generation) {
     const delay = cpuRandomBetween(struggleCpuProfile.tapMin, struggleCpuProfile.tapMax);
-    struggleState.cpuTimer = setTimeout(() => {
+    struggleState.cpuTimer = gameSetTimeout(() => {
         if (!struggleState.active || generation !== struggleState.generation ||
-            performance.now() >= struggleState.endsAt) return;
+            gameNow() >= struggleState.endsAt) return;
         const first = struggleState.lastCpuButton === null;
         const good = first || Math.random() >= struggleCpuProfile.missChance;
         struggleState.lastCpuButton = first ? (Math.random() < 0.5 ? 0 : 2) :
@@ -1635,7 +1865,7 @@ function startStruggle() {
     pressedPunchButtons.clear();
     struggleState.active = true;
     const generation = ++struggleState.generation;
-    struggleState.endsAt = performance.now() + struggleDuration;
+    struggleState.endsAt = gameNow() + struggleDuration;
     struggleState.playerGood = 0;
     struggleState.cpuGood = 0;
     struggleState.lastPlayerButton = null;
@@ -1649,22 +1879,26 @@ function startStruggle() {
     struggleTwoPlayerFeedback.textContent = "";
     struggleTwoPlayerFeedback.className = "struggle-feedback";
     struggleTwoPlayerFeedback.hidden = gameMode !== "2p";
-    struggleInstruction.textContent = gameMode === "2p" ? "1P：ホイール上・下　2P：J / K を交互に！" : "ホイール上・下 または J / K を交互に！";
+    const struggleControl = side => keyboardSide === side ? "J / K" : "ホイール上/下";
+    struggleInstruction.textContent = gameMode === "2p"
+        ? `1P：${struggleControl("player")}　2P：${struggleControl("cpu")} を交互に！`
+        : `${struggleControl("player")} を交互に！`;
     struggleOpponentLabel.textContent = gameMode === "2p" ? "2P" : "CPU";
     gameScreen.classList.add("is-struggling");
+    startStruggleMotion();
     struggleUi.hidden = false;
     updateStruggleDisplay();
     startStruggleMusic();
-    struggleState.displayTimer = setInterval(updateStruggleDisplay, 50);
-    struggleState.finishTimer = setTimeout(() => finishStruggle(generation), struggleDuration);
+    struggleState.displayTimer = gameSetInterval(updateStruggleDisplay, 50);
+    struggleState.finishTimer = gameSetTimeout(() => finishStruggle(generation), struggleDuration);
     if (gameMode === "cpu") scheduleStruggleCpuInput(generation);
 }
 
 function finishStruggle(generation) {
     if (matchState.finished || !struggleState.active || generation !== struggleState.generation) return;
-    clearTimeout(struggleState.finishTimer);
-    clearInterval(struggleState.displayTimer);
-    clearTimeout(struggleState.cpuTimer);
+    gameClearTimeout(struggleState.finishTimer);
+    gameClearInterval(struggleState.displayTimer);
+    gameClearTimeout(struggleState.cpuTimer);
     stopStruggleMusic();
     struggleState.finishTimer = null;
     struggleState.displayTimer = null;
@@ -1672,22 +1906,25 @@ function finishStruggle(generation) {
     const winner = struggleState.playerGood === struggleState.cpuGood ? null :
         struggleState.playerGood > struggleState.cpuGood ? "player" : "cpu";
     struggleState.active = false;
+    stopStruggleMotion();
     clearTwoPlayerInput();
     pressedPunchButtons.clear();
     struggleState.lastPlayerButton = null;
     struggleState.lastCpuButton = null;
     gameScreen.classList.remove("is-struggling");
     struggleUi.hidden = true;
+    struggleFeedback.textContent = "";
+    struggleTwoPlayerFeedback.textContent = "";
     actionInProgress = false;
     cpuState.mode = "normal";
-    lastEatingUpdate = performance.now();
-    lastStaminaUpdate = performance.now();
-    cpuState.lastStaminaUpdate = performance.now();
+    lastEatingUpdate = gameNow();
+    lastStaminaUpdate = gameNow();
+    cpuState.lastStaminaUpdate = gameNow();
     if (winner) {
         setCarrotHolder(winner);
         if (matchState.finished) return;
         const loser = winner === "player" ? "cpu" : "player";
-        struggleLockUntil[loser] = performance.now() + struggleLoserLockDuration;
+        struggleLockUntil[loser] = gameNow() + struggleLoserLockDuration;
     }
     if (matchState.finished) return;
     showCurrentState();
@@ -1696,7 +1933,7 @@ function finishStruggle(generation) {
 }
 
 function stopCpuPose() {
-    if (cpuPose.frame !== null) cancelAnimationFrame(cpuPose.frame);
+    if (cpuPose.frame !== null) gameCancelAnimationFrame(cpuPose.frame);
     cpuPose.frame = null;
     cpuPose.generation += 1;
     cpuPose.kind = null;
@@ -1708,13 +1945,13 @@ function runCpuPose(kind, draw) {
     stopCpuPose();
     cpuPose.kind = kind;
     const generation = cpuPose.generation;
-    const started = performance.now();
+    const started = gameNow();
     const render = (now) => {
         if (generation !== cpuPose.generation || matchState.finished) return;
-        if (draw(now - started)) cpuPose.frame = requestAnimationFrame(render);
+        if (draw(now - started)) cpuPose.frame = gameRequestAnimationFrame(render);
         else { cpuPose.frame = null; cpuPose.kind = null; }
     };
-    cpuPose.frame = requestAnimationFrame(render);
+    cpuPose.frame = gameRequestAnimationFrame(render);
 }
 
 function applyCpuPoseTransform(element, motion, adjustment, progress) {
@@ -1790,7 +2027,7 @@ function showCpuCurrentState() {
 
 // コンソールから呼ぶ表示専用プレビュー。ゲーム状態やAIには触れない。
 window.debugStopCpuMotion = () => {
-    if (window.debugCpuMotionFrame != null) cancelAnimationFrame(window.debugCpuMotionFrame);
+    if (window.debugCpuMotionFrame != null) gameCancelAnimationFrame(window.debugCpuMotionFrame);
     window.debugCpuMotionFrame = null;
     document.getElementById("debug-cpu-motion")?.remove();
 };
@@ -1812,7 +2049,7 @@ window.debugCpuMotion = (character, action) => {
     gameScreen.appendChild(overlay);
     const file = (folder, name) => `assets/characters/cpu/${assets.folder}/${folder}/${name}`;
     const paths = { stand: file("stand", assets.stand), sit: file("sit", assets.sit), pickup: file("pick up", assets.pickup), roar: file("roar", assets.roar), sleep: file("sleep", assets.sleep), eat: file("eat", assets.eat) };
-    const started = performance.now();
+    const started = gameNow();
     const render = (now) => {
         const elapsed = now - started;
         const progress = (t) => { const n = Math.max(0, Math.min(1, t)); return n * n * (3 - 2 * n); };
@@ -1833,9 +2070,9 @@ window.debugCpuMotion = (character, action) => {
             else applyCpuPoseTransform(img, roarMotion, cpuPoseAdjustments[index], 1 - progress((cycle - roarMotion.duration - roarMotion.hold) / roarMotion.duration));
         } else { image = paths.eat; }
         if (img.getAttribute("src") !== image) img.src = image;
-        window.debugCpuMotionFrame = requestAnimationFrame(render);
+        window.debugCpuMotionFrame = gameRequestAnimationFrame(render);
     };
-    window.debugCpuMotionFrame = requestAnimationFrame(render);
+    window.debugCpuMotionFrame = gameRequestAnimationFrame(render);
     return "プレビュー終了: debugStopCpuMotion()";
 };
 
@@ -1853,7 +2090,7 @@ function setCpuStamina(value, triggerFatigue = true) {
 }
 
 function updateCpuStaminaRecovery() {
-    const now = performance.now();
+    const now = gameNow();
     const elapsed = now - cpuState.lastStaminaUpdate;
     cpuState.lastStaminaUpdate = now;
     if (matchState.finished || struggleState.active) return;
@@ -1894,11 +2131,11 @@ function enterCpuFatigue() {
         showCpuCurrentState();
     }
     const round = matchState.generation;
-    cpuState.fatigueTimer = setTimeout(() => {
+    cpuState.fatigueTimer = gameSetTimeout(() => {
         if (matchState.finished || round !== matchState.generation) return;
         cpuState.fatigueTimer = null;
         cpuState.fatigued = false;
-        cpuState.lastStaminaUpdate = performance.now();
+        cpuState.lastStaminaUpdate = gameNow();
         setCpuStamina(fatigueRecoveryStamina);
         if (cpuState.mode === "fatigued") {
             cpuState.mode = carrotState.holder === "cpu" ? "eating" : "normal";
@@ -1911,11 +2148,11 @@ function cancelCpuPickup() {
     if (cpuState.mode !== "picking") return;
     stopCpuPose();
     releaseOpeningClaim("cpu");
-    clearTimeout(cpuState.pickupTimer);
+    gameClearTimeout(cpuState.pickupTimer);
     cpuState.pickupGeneration += 1;
     cpuState.pickupTimer = null;
     cpuState.mode = "normal";
-    cpuState.nextPickupAt = performance.now() + cpuRandomBetween(cpuAi.pickupDelayMin, cpuAi.pickupDelayMax);
+    cpuState.nextPickupAt = gameNow() + cpuPickupDelay();
     showCpuCurrentState();
 }
 
@@ -1923,8 +2160,8 @@ function tryStartCpuPickup() {
     if (isStruggleLocked("cpu")) return;
     if (matchState.finished || struggleState.active || roarState.phase || carrotState.holder !== "ground" || cpuState.mode !== "normal" ||
         (openingState.active && openingState.claimant !== "cpu") ||
-        cpuState.fatigued || performance.now() < cpuState.nextPickupAt ||
-        performance.now() < carrotState.repickupBlockedUntil.cpu) return;
+        cpuState.fatigued || gameNow() < cpuState.nextPickupAt ||
+        gameNow() < carrotState.repickupBlockedUntil.cpu) return;
     updateCpuStaminaRecovery();
     if (pickupInProgress) {
         cpuState.mode = "picking";
@@ -1934,7 +2171,7 @@ function tryStartCpuPickup() {
     cpuState.mode = "picking";
     playCpuTransition("pickup", cpuNormalImage, cpuImages.pickup, pickupMotion);
     const generation = ++cpuState.pickupGeneration;
-    cpuState.pickupTimer = setTimeout(() => {
+    cpuState.pickupTimer = gameSetTimeout(() => {
         if (generation !== cpuState.pickupGeneration) return;
         cpuState.pickupTimer = null;
         stopCpuPose();
@@ -1942,7 +2179,7 @@ function tryStartCpuPickup() {
         if (carrotState.holder === "ground" && !cpuState.fatigued) setCarrotHolder("cpu");
         releaseOpeningClaim("cpu");
         showCpuCurrentState();
-        cpuState.nextPickupAt = performance.now() + cpuRandomBetween(cpuAi.pickupDelayMin, cpuAi.pickupDelayMax);
+        cpuState.nextPickupAt = gameNow() + cpuPickupDelay();
     }, pickupDuration);
 }
 
@@ -1955,7 +2192,7 @@ function startCpuStandUp() {
     cpuState.mode = "standingUp";
     playCpuTransition("stand-up", cpuNormalImage, cpuNormalImage, { ...sittingMotion, duration: standUpDuration }, () => {}, true);
     const generation = ++cpuState.standUpGeneration;
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (generation !== cpuState.standUpGeneration) return;
         stopCpuPose();
         cpuState.mode = cpuState.fatigued ? "fatigued" :
@@ -1981,20 +2218,20 @@ function startCpuPunch(direction) {
     const isVisualCurrent = () => generation === cpuState.punchGeneration && !matchState.finished;
     cpu.src = cpuNormalImage;
     animateMotionVisual(motion, false, generation, isVisualCurrent, cpuVisual);
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (generation !== cpuState.punchGeneration) return;
         clearMotionVisual(cpuVisual);
         cpu.src = cpuImages.punch[direction];
         applyPunchTransform(cpu, motion.punchVisual, 1, true);
         cpuVisual.punchElement = cpu;
         resolveCpuPunchHit(generation, direction);
-        setTimeout(() => {
+        gameSetTimeout(() => {
             if (generation !== cpuState.punchGeneration) return;
             cpu.style.transform = "";
             cpu.style.transformOrigin = "";
             cpu.src = cpuNormalImage;
             animateMotionVisual(motion, true, generation, isVisualCurrent, cpuVisual);
-            setTimeout(() => {
+            gameSetTimeout(() => {
                 if (generation !== cpuState.punchGeneration) return;
                 clearMotionVisual(cpuVisual);
                 cpuState.mode = cpuState.fatigued ? "fatigued" : "normal";
@@ -2014,7 +2251,7 @@ function maybeCpuDodge(attackDirection, punchId) {
     if (matchState.finished || gameMode !== "cpu") return;
     if (Math.random() >= cpuAi.dodgeChance) return;
     const warningAdjustment = Math.max(0, punchTimings[attackDirection].windup - (dodgeDurations.start + dodgeDurations.pose));
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (punchId === punchGeneration && punchPhase === "windup")
             startCpuDodge(dodgeDirectionForAttack[attackDirection]);
     }, warningAdjustment + cpuAi.dodgeReaction);
@@ -2025,11 +2262,13 @@ function cpuBrainTick() {
     updateCpuStaminaRecovery();
     if (carrotState.holder === "ground") tryStartCpuPickup();
     if (gameMode === "2p") return;
-    if (!roarState.phase && !cpuState.roarStunned && !cpuState.counterStunned &&
-        cpuState.roarGauge >= 100 && performance.now() >= cpuState.nextRoarDecisionAt) {
-        cpuState.nextRoarDecisionAt = performance.now() +
+    if (!roarState.phase && !cpuState.fatigued && !cpuState.roarStunned && !cpuState.counterStunned &&
+        (cpuState.mode === "normal" || cpuState.mode === "eating") &&
+        cpuState.roarGauge >= 100 && gameNow() >= cpuState.nextRoarDecisionAt) {
+        cpuState.nextRoarDecisionAt = gameNow() +
             cpuRandomBetween(cpuAi.decisionMin, cpuAi.decisionMax);
-        if (Math.random() < cpuAi.roarChance && beginRoar("cpu")) return;
+        const chance = cpuAi.roarChance + (carrotState.holder === "player" ? cpuAi.roarCarrotBonus : 0);
+        if (Math.random() < chance && beginRoar("cpu")) return;
     }
     if (cpuState.mode === "sleeping") {
         if (!cpuState.fatigued && (cpuState.stamina >= cpuAi.wakeStamina ||
@@ -2037,43 +2276,47 @@ function cpuBrainTick() {
         return;
     }
     if (cpuState.mode === "sittingEating") {
-        if (performance.now() >= cpuState.sitUntil) startCpuStandUp();
+        if (gameNow() >= cpuState.sitUntil) startCpuStandUp();
         return;
     }
     if (cpuState.mode !== "normal" && cpuState.mode !== "eating") return;
-    if (cpuState.fatigued || performance.now() < cpuState.nextDecisionAt) return;
-    cpuState.nextDecisionAt = performance.now() + cpuRandomBetween(cpuAi.decisionMin, cpuAi.decisionMax);
+    if (cpuState.fatigued || gameNow() < cpuState.nextDecisionAt) return;
+    cpuState.nextDecisionAt = gameNow() + cpuRandomBetween(cpuAi.decisionMin, cpuAi.decisionMax);
+    const threatened = punchPhase !== null || roarState.phase !== null;
     if (carrotState.holder === "cpu") {
-        if (Math.random() < cpuAi.sitChance) {
+        if ((!cpuAi.safeRest || !threatened) && Math.random() < cpuAi.sitChance) {
             updateEatingProgress();
             if (matchState.finished) return;
             cpuState.mode = "sittingEating";
-            cpuState.sitUntil = performance.now() + cpuRandomBetween(cpuAi.sitMin, cpuAi.sitMax);
+            cpuState.sitUntil = gameNow() + cpuRandomBetween(cpuAi.sitMin, cpuAi.sitMax);
             startCpuSitVisual();
         }
     } else if (carrotState.holder === "player" || (carrotState.holder === "ground" && openingState.active)) {
         if (cpuState.stamina <= cpuAi.sleepThreshold) {
-            cpuState.mode = "sleeping";
-            cpuState.sleepHitCount = 0;
-            startCpuSitVisual();
-        } else {
+            if (!cpuAi.safeRest || !threatened) {
+                cpuState.mode = "sleeping";
+                cpuState.sleepHitCount = 0;
+                startCpuSitVisual();
+            }
+        } else if (cpuState.stamina >= cpuAi.minAttackStamina && Math.random() <
+            cpuAi.attackChance + ((fatigued || playerRoarStunned || playerCounterStunned || standingUp || punchPhase === "recovery") ? cpuAi.openingBonus : 0)) {
             startCpuPunch(Math.random() < 0.5 ? "left" : "right");
         }
     }
 }
 
 setCpuStamina(cpuState.stamina);
-setInterval(cpuBrainTick, cpuAi.tick);
+gameSetInterval(cpuBrainTick, cpuAi.tick);
 
 function clearPendingRoar() {
-    clearTimeout(pendingRoarTimer);
+    gameClearTimeout(pendingRoarTimer);
     pendingRoarTimer = null;
     pendingRoar = null;
 }
 
 function cancelPunch() {
     queuedPlayerPunch = null;
-    clearTimeout(punchTimer);
+    gameClearTimeout(punchTimer);
     clearMotionVisual();
     player.style.transform = "";
     player.style.transformOrigin = "";
@@ -2087,7 +2330,7 @@ function cancelPunch() {
 function cancelPickup() {
     if (!pickupInProgress) return;
     releaseOpeningClaim("player");
-    clearTimeout(pickupTimer);
+    gameClearTimeout(pickupTimer);
     cancelPoseVisual();
     pickupGeneration += 1;
     pickupTimer = null;
@@ -2103,7 +2346,7 @@ function tryStartPickup() {
         playerRoarStunned || playerCounterStunned || roarState.phase ||
         actionInProgress || roarInProgress || standingUp || punchPhase || dodgePhase ||
         pendingRoar || pressedPunchButtons.size > 0 ||
-        performance.now() < carrotState.repickupBlockedUntil.player) return;
+        gameNow() < carrotState.repickupBlockedUntil.player) return;
 
     updateStaminaRecovery();
     if (cpuState.mode === "picking") {
@@ -2116,7 +2359,7 @@ function tryStartPickup() {
     pickupInProgress = true;
     const generation = ++pickupGeneration;
     playInterpolatedPose(pickupMotion, normalImage, () => showPlayerImage(pickupImage));
-    pickupTimer = setTimeout(() => {
+    pickupTimer = gameSetTimeout(() => {
         if (generation !== pickupGeneration) return;
         cancelPoseVisual();
         pickupGeneration += 1;
@@ -2130,7 +2373,7 @@ function tryStartPickup() {
 }
 
 // 入力イベントと既存アクションの終了処理が先に走るよう、取得は次の更新で判定する。
-setInterval(tryStartPickup, 100);
+gameSetInterval(tryStartPickup, 100);
 
 // 各フレームを即時に差し替える共通処理。世代判定は呼び出し側から渡す。
 function playPlayerFrameSequence(frames, isCurrent, setTimer, onFrame, onComplete) {
@@ -2144,7 +2387,7 @@ function playPlayerFrameSequence(frames, isCurrent, setTimer, onFrame, onComplet
         showPlayerImage(image, frame.compactPose ?? false, frame.fullFrame ?? false);
         onFrame(index);
         if (!isCurrent()) return;
-        setTimer(setTimeout(() => {
+        setTimer(gameSetTimeout(() => {
             if (!isCurrent()) return;
             index += 1;
             if (index < frames.length) showFrame();
@@ -2202,7 +2445,7 @@ function makeCpuMotion(action, direction, windup, recovery) {
 
 // 判定用のタイマーとは独立した、透過PNGの複製表示。
 function clearMotionVisual(visual = playerVisual) {
-    if (visual.frame !== null) cancelAnimationFrame(visual.frame);
+    if (visual.frame !== null) gameCancelAnimationFrame(visual.frame);
     visual.frame = null;
     visual.generation += 1;
     for (const image of visual.layers) image.remove();
@@ -2245,7 +2488,7 @@ function applyPunchTransform(element, config, progress, isCpu) {
 
 function renderPunchVisual(config, progress, visual) {
     const settings = punchVisualSettings;
-    const now = performance.now();
+    const now = gameNow();
     if (!visual.punchLeader) {
         const image = document.createElement("img");
         image.className = visual === cpuVisual ? "motion-ghost cpu-motion-ghost" : "motion-ghost";
@@ -2327,21 +2570,21 @@ function animateMotionVisual(config, reverse, generation, isCurrent = () => gene
     const hold = reverse ? 0 : (config.windupHold ?? 0);
     const duration = reverse ? config.recovery : config.windup - hold;
     const visualGeneration = visual.generation;
-    const startedAt = performance.now();
+    const startedAt = gameNow();
     const renderFrame = (now) => {
         if (visualGeneration !== visual.generation || !isCurrent() || matchState.finished) return;
         const elapsed = now - startedAt;
         if (elapsed < hold) {
-            visual.frame = requestAnimationFrame(renderFrame);
+            visual.frame = gameRequestAnimationFrame(renderFrame);
             return;
         }
         const fraction = Math.max(0, Math.min(1, (elapsed - hold) / duration));
         const progress = reverse ? 1 - fraction : fraction;
         renderMotionVisual(config, progress, visual);
-        visual.frame = fraction < 1 ? requestAnimationFrame(renderFrame) : null;
+        visual.frame = fraction < 1 ? gameRequestAnimationFrame(renderFrame) : null;
     };
     if (hold === 0) renderMotionVisual(config, reverse ? 1 : 0, visual);
-    visual.frame = requestAnimationFrame(renderFrame);
+    visual.frame = gameRequestAnimationFrame(renderFrame);
 }
 
 function startPunch(button) {
@@ -2362,7 +2605,7 @@ function startPunch(button) {
 
     const motion = { ...(button === 2 ? rightPunchMotion : leftPunchMotion), punchVisual: { image: punchImages[button], direction: button === 0 ? -1 : 1, heads: punchVisualSettings.playerHead, side: button === 0 ? "left" : "right" } };
     animateMotionVisual(motion, false, generation);
-    punchTimer = setTimeout(() => {
+    punchTimer = gameSetTimeout(() => {
         if (generation !== punchGeneration || matchState.finished) return;
         clearMotionVisual();
         punchPhase = "contact";
@@ -2371,14 +2614,14 @@ function startPunch(button) {
         playerVisual.punchElement = player;
         receiveCpuPunchHit(generation, attackDirection);
         if (generation !== punchGeneration || matchState.finished) return;
-        punchTimer = setTimeout(() => {
+        punchTimer = gameSetTimeout(() => {
             if (generation !== punchGeneration || matchState.finished) return;
             punchPhase = "recovery";
             player.style.transform = "";
             player.style.transformOrigin = "";
             showPlayerImage(normalImage);
             animateMotionVisual(motion, true, generation);
-            punchTimer = setTimeout(() => {
+            punchTimer = gameSetTimeout(() => {
                 if (generation !== punchGeneration || matchState.finished) return;
                 clearMotionVisual();
                 updateStaminaRecovery();
@@ -2405,8 +2648,8 @@ function cancelCpuActionForRoar() {
 }
 
 function clearRoarWarning() {
-    clearTimeout(roarState.warningTimer);
-    clearTimeout(roarState.cpuCancelTimer);
+    gameClearTimeout(roarState.warningTimer);
+    gameClearTimeout(roarState.cpuCancelTimer);
     roarState.warningTimer = null;
     roarState.cpuCancelTimer = null;
     roarWarning.hidden = true;
@@ -2433,22 +2676,22 @@ function cancelRoarWarning(target) {
         actionInProgress = false;
         playerCounterStunned = true;
         showCurrentState();
-        setTimeout(() => {
+        gameSetTimeout(() => {
             if (matchState.finished || round !== matchState.generation) return;
             playerCounterStunned = false;
-            lastStaminaUpdate = performance.now();
+            lastStaminaUpdate = gameNow();
             showCurrentState();
         }, roarCounterLockDuration);
     } else {
         cpuState.counterStunned = true;
         cpuState.mode = "counterStunned";
         showCpuCurrentState();
-        setTimeout(() => {
+        gameSetTimeout(() => {
             if (matchState.finished || round !== matchState.generation) return;
             cpuState.counterStunned = false;
             cpuState.mode = cpuState.fatigued ? "fatigued" :
                 carrotState.holder === "cpu" ? "eating" : "normal";
-            cpuState.lastStaminaUpdate = performance.now();
+            cpuState.lastStaminaUpdate = gameNow();
             showCpuCurrentState();
         }, roarCounterLockDuration);
     }
@@ -2457,7 +2700,7 @@ function cancelRoarWarning(target) {
 
 function applyRoarToTarget(target) {
     const round = matchState.generation;
-    setTimeout(() => {
+    gameSetTimeout(() => {
         if (!matchState.finished && round === matchState.generation) releaseRoarTarget(target);
     }, roarTargetLockDuration);
     if (target === "player") {
@@ -2491,12 +2734,12 @@ function releaseRoarTarget(target) {
         playerRoarStunned = false;
         actionInProgress = false;
         playerState.mode = playerState.hasCarrot ? "eating" : "normal";
-        lastStaminaUpdate = performance.now();
+        lastStaminaUpdate = gameNow();
         showCurrentState();
     } else {
         cpuState.roarStunned = false;
         cpuState.mode = cpuState.fatigued ? "fatigued" : carrotState.holder === "cpu" ? "eating" : "normal";
-        cpuState.lastStaminaUpdate = performance.now();
+        cpuState.lastStaminaUpdate = gameNow();
         showCpuCurrentState();
     }
 }
@@ -2530,7 +2773,7 @@ function resolveRoarWarning(generation) {
     applyRoarToTarget(target);
     if (attacker === "player") playRoarVisual();
     else playCpuRoarVisual();
-    roarState.effectTimer = setTimeout(() => finishRoarEffect(generation, target), roarDuration);
+    roarState.effectTimer = gameSetTimeout(() => finishRoarEffect(generation, target), roarDuration);
 }
 
 function beginRoar(attacker) {
@@ -2568,10 +2811,10 @@ function beginRoar(attacker) {
     const generation = ++roarState.generation;
     roarWarning.dataset.target = attacker === "player" ? "cpu" : "player";
     roarWarning.hidden = false;
-    roarState.warningTimer = setTimeout(() => resolveRoarWarning(generation), roarWarningDuration);
+    roarState.warningTimer = gameSetTimeout(() => resolveRoarWarning(generation), roarWarningDuration);
     if (gameMode === "cpu" && attacker === "player" && (cpuState.mode === "normal" || cpuState.mode === "eating") &&
         Math.random() < cpuAi.warningCancelChance) {
-        roarState.cpuCancelTimer = setTimeout(() => {
+        roarState.cpuCancelTimer = gameSetTimeout(() => {
             if (generation === roarState.generation) cancelRoarWarning("cpu");
         }, cpuAi.warningReaction);
     }
@@ -2582,13 +2825,13 @@ function playRoar() { return beginRoar("player"); }
 
 function waitForEatingRoar(button) {
     clearPendingRoar();
-    pendingRoar = { button, startedAt: performance.now() };
-    pendingRoarTimer = setTimeout(clearPendingRoar, roarInputWindow);
+    pendingRoar = { button, startedAt: gameNow() };
+    pendingRoarTimer = gameSetTimeout(clearPendingRoar, roarInputWindow);
 }
 
 function clearTwoPlayerInput() {
     twoPlayerKeys.clear();
-    clearTimeout(twoPlayerRoarTimer);
+    gameClearTimeout(twoPlayerRoarTimer);
     twoPlayerRoarTimer = null;
 }
 
@@ -2616,56 +2859,43 @@ window.addEventListener("keydown", (event) => {
         playerKeyboardKeys.add(event.code);
         if (struggleState.active) {
             if (event.code === "KeyJ" || event.code === "KeyK") recordStrugglePlayerInput(event.code === "KeyJ" ? 0 : 2);
-        } else if (event.code === "KeyJ" || event.code === "KeyK") {
+        } else if (event.code === "KeyD" || event.code === "KeyF") {
             syntheticPlayerInput = true;
-            gameScreen.dispatchEvent(new WheelEvent("wheel", { deltaY: event.code === "KeyJ" ? -1 : 1, bubbles: true, cancelable: true }));
+            gameScreen.dispatchEvent(new WheelEvent("wheel", { deltaY: event.code === "KeyD" ? -1 : 1, bubbles: true, cancelable: true }));
             syntheticPlayerInput = false;
         } else {
-            const button = event.code === "KeyF" ? 0 : event.code === "KeyD" ? 2 : 1;
+            const button = event.code === "KeyJ" ? 0 : event.code === "KeyK" ? 2 : 1;
             syntheticPlayerInput = true;
             gameScreen.dispatchEvent(new MouseEvent("mousedown", { button, bubbles: true, cancelable: true }));
             syntheticPlayerInput = false;
-            if (playerKeyboardKeys.has('KeyD') && playerKeyboardKeys.has('KeyF')) {
-                clearTimeout(playerKeyboardRoarTimer);
-                playerKeyboardRoarTimer = setTimeout(() => {
+            if (playerKeyboardKeys.has('KeyJ') && playerKeyboardKeys.has('KeyK')) {
+                gameClearTimeout(playerKeyboardRoarTimer);
+                playerKeyboardRoarTimer = gameSetTimeout(() => {
                     playerKeyboardRoarTimer = null;
-                    if (playerKeyboardKeys.has('KeyD') && playerKeyboardKeys.has('KeyF')) playRoar();
+                    if (playerKeyboardKeys.has('KeyJ') && playerKeyboardKeys.has('KeyK')) playRoar();
                 }, twoPlayerRoarHoldDuration);
             }
         }
         return;
     }
-    if (gameMode !== "2p" || keyboardSide !== "cpu") {
-        if (struggleState.active && keyboardSide === "player" && (event.code === "KeyJ" || event.code === "KeyK")) {
-            event.preventDefault();
-            if (!event.repeat) recordStrugglePlayerInput(event.code === "KeyJ" ? 0 : 2);
-        }
-        return;
-    }
+    if (gameMode !== "2p" || keyboardSide !== "cpu") return;
     event.preventDefault();
     if (event.repeat || twoPlayerKeys.has(event.code)) return;
     if (!struggleState.active && isStruggleLocked("cpu")) return;
     twoPlayerKeys.add(event.code);
     if (struggleState.active) {
-        if ((event.code === "KeyJ" || event.code === "KeyK") && performance.now() < struggleState.endsAt) {
-            const button = event.code === "KeyJ" ? 0 : 2;
-            const good = struggleState.lastCpuButton === null || struggleState.lastCpuButton !== button;
-            if (good) struggleState.cpuGood += 1;
-            struggleState.lastCpuButton = button;
-            struggleTwoPlayerFeedback.textContent = `2P ${good ? "GOOD" : "MISS"}`;
-            struggleTwoPlayerFeedback.className = `struggle-feedback ${good ? "good" : "miss"}`;
-            startStruggleMusic();
-            updateStruggleDisplay();
+        if (event.code === "KeyJ" || event.code === "KeyK") {
+            recordStruggleSecondPlayerInput(event.code === "KeyJ" ? 0 : 2);
         }
         return;
     }
     if (event.code === "Space") { startTwoPlayerSit(); return; }
-    if (event.code === "KeyJ" || event.code === "KeyK") {
+    if (event.code === "KeyD" || event.code === "KeyF") {
         if (cpuState.mode === "sleeping" || cpuState.mode === "sittingEating") startCpuStandUp();
-        else startCpuDodge(event.code === "KeyJ" ? "left" : "right");
+        else startCpuDodge(event.code === "KeyD" ? "left" : "right");
         return;
     }
-    if (twoPlayerKeys.has("KeyD") && twoPlayerKeys.has("KeyF")) {
+    if (twoPlayerKeys.has("KeyJ") && twoPlayerKeys.has("KeyK")) {
         // 両押しになった時点で振り出し中のパンチを中断し、長押し判定へ移る。
         if (cpuState.mode === "punching") {
             cpuState.punchGeneration += 1;
@@ -2674,27 +2904,27 @@ window.addEventListener("keydown", (event) => {
             showCpuCurrentState();
         }
         const round = matchState.generation;
-        clearTimeout(twoPlayerRoarTimer);
-        twoPlayerRoarTimer = setTimeout(() => {
+        gameClearTimeout(twoPlayerRoarTimer);
+        twoPlayerRoarTimer = gameSetTimeout(() => {
             twoPlayerRoarTimer = null;
-            if (round === matchState.generation && twoPlayerKeys.has("KeyD") && twoPlayerKeys.has("KeyF")) beginRoar("cpu");
+            if (round === matchState.generation && twoPlayerKeys.has("KeyJ") && twoPlayerKeys.has("KeyK")) beginRoar("cpu");
         }, twoPlayerRoarHoldDuration);
     } else if (cpuState.mode === "sleeping" || cpuState.mode === "sittingEating") {
         startCpuStandUp();
     } else {
-        startCpuPunch(event.code === "KeyF" ? "left" : "right");
+        startCpuPunch(event.code === "KeyJ" ? "left" : "right");
     }
 });
 
 window.addEventListener("keyup", (event) => {
-    if (event.code === "KeyD" || event.code === "KeyF") { clearTimeout(playerKeyboardRoarTimer); playerKeyboardRoarTimer = null; }
+    if (event.code === "KeyJ" || event.code === "KeyK") { gameClearTimeout(playerKeyboardRoarTimer); playerKeyboardRoarTimer = null; }
     if (playerKeyboardKeys.delete(event.code)) {
-        const button = event.code === "KeyF" ? 0 : event.code === "KeyD" ? 2 : event.code === "Space" ? 1 : -1;
+        const button = event.code === "KeyJ" ? 0 : event.code === "KeyK" ? 2 : event.code === "Space" ? 1 : -1;
         if (button >= 0) { syntheticPlayerInput = true; window.dispatchEvent(new MouseEvent("mouseup", { button })); syntheticPlayerInput = false; }
     }
     twoPlayerKeys.delete(event.code);
-    if (event.code === "KeyD" || event.code === "KeyF") {
-        clearTimeout(twoPlayerRoarTimer);
+    if (event.code === "KeyJ" || event.code === "KeyK") {
+        gameClearTimeout(twoPlayerRoarTimer);
         twoPlayerRoarTimer = null;
     }
 });
@@ -2704,21 +2934,14 @@ gameScreen.addEventListener("mousedown", (event) => {
     if (!syntheticPlayerInput && mouseSide !== "player") {
         if (mouseSide !== "cpu" || isStruggleLocked("cpu")) return;
         event.preventDefault();
-        if (struggleState.active) {
-            if (event.button !== 0 && event.button !== 2) return;
-            const good = struggleState.lastCpuButton === null || struggleState.lastCpuButton !== event.button;
-            struggleState.lastCpuButton = event.button;
-            if (good) struggleState.cpuGood += 1;
-            struggleTwoPlayerFeedback.textContent = '2P ' + (good ? 'GOOD' : 'MISS');
-            startStruggleMusic(); updateStruggleDisplay(); return;
-        }
+        if (struggleState.active) return;
         if (event.button === 1) { startTwoPlayerSit(); return; }
         if (event.button !== 0 && event.button !== 2 || cpuMouseButtons.has(event.button)) return;
         cpuMouseButtons.add(event.button);
         if (cpuMouseButtons.size === 2) {
             if (cpuState.mode === 'punching') { cpuState.punchGeneration++; clearMotionVisual(cpuVisual); cpuState.mode = cpuState.fatigued ? 'fatigued' : 'normal'; showCpuCurrentState(); }
-            clearTimeout(cpuMouseRoarTimer);
-            cpuMouseRoarTimer = setTimeout(() => { if (cpuMouseButtons.size === 2) beginRoar('cpu'); }, twoPlayerRoarHoldDuration);
+            gameClearTimeout(cpuMouseRoarTimer);
+            cpuMouseRoarTimer = gameSetTimeout(() => { if (cpuMouseButtons.size === 2) beginRoar('cpu'); }, twoPlayerRoarHoldDuration);
         } else if (cpuState.mode === 'sleeping' || cpuState.mode === 'sittingEating') startCpuStandUp();
         else startCpuPunch(event.button === 0 ? 'left' : 'right');
         return;
@@ -2744,13 +2967,13 @@ gameScreen.addEventListener("mousedown", (event) => {
     if (roarInProgress || playerRoarStunned || playerCounterStunned) return;
     if (!syntheticPlayerInput && pendingRoar && pendingRoar.button !== event.button &&
         pressedPunchButtons.has(pendingRoar.button) &&
-        performance.now() - pendingRoar.startedAt <= roarInputWindow) {
+        gameNow() - pendingRoar.startedAt <= roarInputWindow) {
         if (playRoar()) return;
         clearPendingRoar();
     }
     if (event.button === 2 && !syntheticPlayerInput) {
-        clearTimeout(rightPunchHoldTimer);
-        rightPunchHoldTimer = setTimeout(() => {
+        gameClearTimeout(rightPunchHoldTimer);
+        rightPunchHoldTimer = gameSetTimeout(() => {
             rightPunchHoldTimer = null;
             if (pressedPunchButtons.has(2) && playRoar()) queuedPlayerPunch = null;
         }, twoPlayerRoarHoldDuration);
@@ -2780,11 +3003,11 @@ gameScreen.addEventListener("mousedown", (event) => {
 
 window.addEventListener("mouseup", (event) => {
     cpuMouseButtons.delete(event.button);
-    clearTimeout(cpuMouseRoarTimer);
+    gameClearTimeout(cpuMouseRoarTimer);
     cpuMouseRoarTimer = null;
     if (syntheticPlayerInput || mouseSide === "player") pressedPunchButtons.delete(event.button);
     if ((syntheticPlayerInput || mouseSide === "player") && event.button === 2) {
-        clearTimeout(rightPunchHoldTimer);
+        gameClearTimeout(rightPunchHoldTimer);
         rightPunchHoldTimer = null;
     }
 });
@@ -2793,11 +3016,11 @@ window.addEventListener("blur", () => {
     pressedPunchButtons.clear();
     playerKeyboardKeys.clear();
     cpuMouseButtons.clear();
-    clearTimeout(cpuMouseRoarTimer);
-    clearTimeout(playerKeyboardRoarTimer);
+    gameClearTimeout(cpuMouseRoarTimer);
+    gameClearTimeout(playerKeyboardRoarTimer);
     playerKeyboardRoarTimer = null;
     queuedPlayerPunch = null;
-    clearTimeout(rightPunchHoldTimer);
+    gameClearTimeout(rightPunchHoldTimer);
     rightPunchHoldTimer = null;
     clearPendingRoar();
     clearTwoPlayerInput();
@@ -2811,9 +3034,12 @@ gameScreen.addEventListener("wheel", (event) => {
     event.preventDefault();
     if (matchState.finished || event.deltaY === 0) return;
     if (!syntheticPlayerInput && mouseSide !== "player") {
-        if (mouseSide === "cpu" && !struggleState.active && !isStruggleLocked("cpu")) {
-            if (cpuState.mode === 'sleeping' || cpuState.mode === 'sittingEating') startCpuStandUp();
-            else startCpuDodge(event.deltaY < 0 ? 'left' : 'right');
+        if (mouseSide === "cpu") {
+            if (struggleState.active) recordStruggleSecondPlayerInput(event.deltaY < 0 ? 0 : 2);
+            else if (!isStruggleLocked("cpu")) {
+                if (cpuState.mode === 'sleeping' || cpuState.mode === 'sittingEating') startCpuStandUp();
+                else startCpuDodge(event.deltaY < 0 ? 'left' : 'right');
+            }
         }
         return;
     }
@@ -2835,11 +3061,48 @@ gameScreen.addEventListener("contextmenu", (event) => {
     event.preventDefault();
 });
 
+let screenTransitioning = false;
+function transitionScreen(changeScreen) {
+    if (screenTransitioning) return;
+    screenTransitioning = true;
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const duration = reducedMotion ? 0 : 160;
+    gameScreen.classList.add("is-transitioning", "is-faded");
+    gameSetTimeout(() => {
+        try {
+            changeScreen();
+        } finally {
+            gameScreen.classList.remove("is-faded");
+            gameSetTimeout(() => {
+                gameScreen.classList.remove("is-transitioning");
+                screenTransitioning = false;
+            }, duration);
+        }
+    }, duration);
+}
+window.addEventListener("keydown", event => {
+    if (screenTransitioning) { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
+function advanceResultFromInput() {
+    if (!pendingResultAdvance || screenTransitioning || gamePaused || resultLabel.hidden) return false;
+    const advance = pendingResultAdvance;
+    pendingResultAdvance = null;
+    resultPrompt.hidden = true;
+    advance();
+    return true;
+}
+window.addEventListener("keydown", event => {
+    if (event.repeat || ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
+    if (advanceResultFromInput()) { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
+gameScreen.addEventListener("click", event => {
+    if (advanceResultFromInput()) { event.preventDefault(); event.stopPropagation(); }
+}, true);
 const rulesScreen = document.getElementById('rules-screen');
 const controlCards = [...document.querySelectorAll('.control-card')];
 const pickerStatus = document.getElementById('picker-status');
 const ruleDescriptions = [
-    ['パンチを３回当てると、\n相手がニンジンを落とすよ。\n落ちたにんじんは自動で拾える！', 'パンチをよけることに成功すると、\nスタミナがすこしだけ回復する！', 'にんじんを持ってすわると、\n食べるスピードがUP！\nパンチとよけるはできなくなる。'],
+    ['パンチを２回当てると、\n相手がニンジンを落とすよ。\n落ちたにんじんは自動で拾える！', 'パンチをよけることに成功すると、\nスタミナがすこしだけ回復する！', 'にんじんを持ってすわると、\n食べるスピードがUP！\nパンチとよけるはできなくなる。'],
     ['何もしていないあいだは、\nスタミナが少しずつ回復する。\nパンチやよけるで消費するよ。', 'にんじんを持たずにすわると、\nスタミナの回復スピードがUP！\nほかの操作で起きあがれるよ。', 'スタミナがなくなると、\n少しのあいだ疲れて動けなくなる。\n使いきる前にひと休みしよう。'],
     ['ほえるゲージをMAXまで使って、\n相手の動きを足止めできるよ！\n相手のにんじんも落とせる。', '「WARNING」の表示に合わせて、\nすわる・ねむるをすると、\nほえるを防ぐことができるよ！', 'にんじんを同時にひろうと、\nせり合いモードになる。\n勝ってにんじんを手に入れよう！'],
 ];
@@ -2865,14 +3128,14 @@ function renderControlPicker() {
     document.getElementById('picker-ready').textContent = ready ? '準備完了' : '操作を選択中';
 }
 function beginSetup(mode) { gameMode = mode; controlChoices = { player:null, cpu:null }; showRule(1); }
-startButton.addEventListener('click', () => beginSetup('cpu'));
-twoPlayerButton.addEventListener('click', () => beginSetup('2p'));
-document.querySelectorAll('.rule-tab').forEach(button => button.addEventListener('click', () => showRule(Number(button.dataset.rule))));
-document.getElementById('rule-back').addEventListener('click', () => rulePage === 1 ? showTitle('') : showRule(rulePage - 1));
-document.getElementById('rule-next').addEventListener('click', () => {
+startButton.addEventListener('click', () => transitionScreen(() => beginSetup('cpu')));
+twoPlayerButton.addEventListener('click', () => transitionScreen(() => beginSetup('2p')));
+document.querySelectorAll('.rule-tab').forEach(button => button.addEventListener('click', () => { const page = Number(button.dataset.rule); if (page !== rulePage) transitionScreen(() => showRule(page)); }));
+document.getElementById('rule-back').addEventListener('click', () => transitionScreen(() => rulePage === 1 ? showTitle('') : showRule(rulePage - 1)));
+document.getElementById('rule-next').addEventListener('click', () => transitionScreen(() => {
     if (rulePage < 3) showRule(rulePage + 1);
     else { rulesScreen.hidden = true; twoPlayerHelp.hidden = false; renderControlPicker(); }
-});
+}));
 controlCards.forEach(card => {
     const cursor = () => card.classList.add('cursor-player');
     card.addEventListener('mouseenter', cursor); card.addEventListener('focus', cursor);
@@ -2884,17 +3147,21 @@ controlCards.forEach(card => {
         renderControlPicker();
     });
 });
-twoPlayerBack.addEventListener('click', () => showRule(3));
+twoPlayerBack.addEventListener('click', () => transitionScreen(() => showRule(3)));
 twoPlayerStart.addEventListener('click', () => {
     if (!controlChoices.player || (gameMode === '2p' && !controlChoices.cpu)) return;
+    transitionScreen(() => {
     keyboardSide = controlChoices.player === 'keyboard' ? 'player' : controlChoices.cpu === 'keyboard' ? 'cpu' : null;
     mouseSide = controlChoices.player === 'mouse' ? 'player' : controlChoices.cpu === 'mouse' ? 'cpu' : null;
     twoPlayerHelp.hidden = true; pressedPunchButtons.clear(); playerKeyboardKeys.clear(); cpuMouseButtons.clear(); clearTwoPlayerInput(); clearPendingRoar();
     if (gameMode === 'cpu') restartStage1(); else startStage(0);
+    });
 });
-scoreContinue.addEventListener("click", () => {
+scoreContinue.addEventListener("click", () => transitionScreen(() => {
     scoreScreen.hidden = true;
-    if (stageIndex < stages.length - 1) {
+    if (matchState.winner !== "player") {
+        showTitle("連戦終了　また挑戦してね！");
+    } else if (stageIndex < stages.length - 1) {
         startStage(stageIndex + 1);
     } else if (runScore.eligible && runScore.stages.length === stages.length && runScore.stages.every(Boolean)) {
         const total = runScore.stages.reduce((sum, score) => sum + score.total, 0);
@@ -2906,12 +3173,12 @@ scoreContinue.addEventListener("click", () => {
     } else {
         showTitle("クリア！ 引き分けがあったためレコード登録はできません。");
     }
-});
-recordsButton.addEventListener("click", showRanking);
-rankingBack.addEventListener("click", () => showTitle("CPU戦 3ステージ連戦"));
+}));
+recordsButton.addEventListener("click", () => transitionScreen(showRanking));
+rankingBack.addEventListener("click", () => transitionScreen(() => showTitle("CPU戦 3ステージ連戦")));
 recordForm.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (entryScreen.hidden || !runScore.eligible || runScore.stages.length !== stages.length || !runScore.stages.every(Boolean)) return;
+    if (screenTransitioning || entryScreen.hidden || !runScore.eligible || runScore.stages.length !== stages.length || !runScore.stages.every(Boolean)) return;
     const record = {
         name: Array.from(recordName.value.trim()).slice(0, 12).join("") || "PLAYER",
         total: runScore.stages.reduce((sum, score) => sum + score.total, 0),
@@ -2926,10 +3193,88 @@ recordForm.addEventListener("submit", (event) => {
         return;
     }
     runScore.eligible = false;
-    showRanking();
+    transitionScreen(showRanking);
 });
 configureStage(0);
 matchState.finished = true;
 showCurrentState();
 showCpuCurrentState();
 showTitle("CPU戦 3ステージ連戦");
+
+const pauseScreen = document.getElementById("pause-screen");
+const pauseConfirm = document.getElementById("pause-confirm");
+const pauseResume = document.getElementById("pause-resume");
+const pauseTitle = document.getElementById("pause-title");
+const pauseCancel = document.getElementById("pause-cancel");
+const pauseConfirmTitle = document.getElementById("pause-confirm-title");
+let pausedAnimations = [];
+let resumeStruggleAudio = false;
+function clearHeldBattleInput() {
+    pressedPunchButtons.clear();
+    playerKeyboardKeys.clear();
+    cpuMouseButtons.clear();
+    clearTwoPlayerInput();
+    gameClearTimeout(cpuMouseRoarTimer); cpuMouseRoarTimer = null;
+    gameClearTimeout(playerKeyboardRoarTimer); playerKeyboardRoarTimer = null;
+    gameClearTimeout(rightPunchHoldTimer); rightPunchHoldTimer = null;
+    queuedPlayerPunch = null;
+    clearPendingRoar();
+}
+function openPause() {
+    if (gamePaused || matchState.finished || screenTransitioning) return;
+    if (matchState.clockTimer && !struggleState.active) tickMatchClock();
+    if (matchState.finished) return;
+    clearHeldBattleInput();
+    freezeGameClock();
+    pausedAnimations = gameScreen.getAnimations({ subtree:true }).filter(animation => animation.playState === "running");
+    for (const animation of pausedAnimations) animation.pause();
+    resumeStruggleAudio = !!struggleAudioContext && struggleAudioContext.state === "running";
+    if (resumeStruggleAudio) struggleAudioContext.suspend().catch(() => {});
+    if (dodgeSoundContext) dodgeSoundContext.suspend().catch(() => {});
+    pauseConfirm.hidden = true;
+    pauseScreen.hidden = false;
+}
+function closePause() {
+    if (!gamePaused) return;
+    pauseScreen.hidden = true;
+    pauseConfirm.hidden = true;
+    for (const animation of pausedAnimations) if (animation.playState === "paused") animation.play();
+    pausedAnimations = [];
+    resumeGameClock();
+    if (resumeStruggleAudio && struggleAudioContext) struggleAudioContext.resume().catch(() => {});
+    if (dodgeSoundContext) dodgeSoundContext.resume().catch(() => {});
+    if (struggleState.active && !struggleMusicTimer) startStruggleMusic();
+    resumeStruggleAudio = false;
+}
+window.addEventListener("keydown", event => {
+    if (gamePaused && !pauseConfirm.hidden && (event.target === pauseCancel || event.target === pauseConfirmTitle) && (event.code === "Enter" || event.code === "Space")) return;
+    if (event.code === "Enter" && !event.repeat && (gamePaused || (!matchState.finished && !screenTransitioning))) {
+        event.preventDefault(); event.stopImmediatePropagation();
+        if (gamePaused) { if (pauseConfirm.hidden) closePause(); }
+        else openPause();
+        return;
+    }
+    if (gamePaused && event.code !== "Tab") { event.preventDefault(); event.stopImmediatePropagation(); }
+}, true);
+window.addEventListener("keyup", event => { if (gamePaused) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
+for (const type of ["mousedown", "mouseup", "wheel", "auxclick", "contextmenu"]) {
+    pauseScreen.addEventListener(type, event => { event.stopPropagation(); if (type !== "mouseup") event.preventDefault(); }, { passive:false });
+}
+pauseResume.addEventListener("click", closePause);
+pauseTitle.addEventListener("click", () => { pauseConfirm.hidden = false; pauseCancel.focus(); });
+pauseCancel.addEventListener("click", () => { pauseConfirm.hidden = true; pauseTitle.focus(); });
+pauseConfirmTitle.addEventListener("click", () => {
+    matchState.finished = true;
+    matchState.generation += 1;
+    stopMatchClock();
+    stopBattleActions();
+    gameClearTimeout(matchState.finishTimer); matchState.finishTimer = null;
+    gameClearTimeout(matchState.resultTimer); matchState.resultTimer = null;
+    startLabel.hidden = true;
+    finishLabel.hidden = true;
+    resultLabel.hidden = true;
+    clearHeldBattleInput();
+    resumeStruggleAudio = false;
+    closePause();
+    transitionScreen(() => showTitle(""));
+});

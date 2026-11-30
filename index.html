@@ -41,7 +41,7 @@
                 </div>
             </div>
             <div id="battle-center">
-                <div id="stage-logo"><img id="stage-label" src="assets/stage/STAGE_1.png" alt="STAGE 1"></div>
+                <div id="stage-logo"><img id="stage-label" src="assets/logo/STAGE1.png" alt="STAGE 1"></div>
                 <div id="battle-timer" aria-label="残り時間 100">100</div>
             </div>
             <div id="carrot-gauge" class="gauge-row" aria-label="にんじん争奪ゲージ">
@@ -53,19 +53,22 @@
                 </div>
             </div>
         </div>
+        <img id="struggle-motion" alt="" aria-hidden="true" hidden>
         <div id="struggle-ui" aria-live="polite" hidden>
             <div class="struggle-title">にんじん争奪！</div>
             <div class="struggle-mouse" aria-label="ホイールを上と下に交互に操作"><span>上</span><span>下</span></div>
-            <div class="struggle-instruction" id="struggle-instruction">ホイール上・下 または J / K を交互に！</div>
+            <div class="struggle-instruction" id="struggle-instruction">ホイール上/下 または J / K を交互に！</div>
             <div id="struggle-time" class="struggle-time">3</div>
             <div class="struggle-scores"><span>1P GOOD <strong id="struggle-player-score">0</strong></span><span><span id="struggle-opponent-label">CPU</span> GOOD <strong id="struggle-cpu-score">0</strong></span></div>
             <div id="struggle-feedback" class="struggle-feedback" aria-live="assertive"></div>
             <div id="struggle-2p-feedback" class="struggle-feedback" aria-live="assertive" hidden></div>
         </div>
         <div id="finish-label" aria-live="assertive" hidden>FINISH</div>
-        <div id="result-label" aria-live="assertive" hidden></div>
+        <div id="result-label" role="status" aria-live="assertive" hidden><img id="result-image" alt=""><span id="result-text"></span></div>
+        <div id="result-prompt" hidden>キーを押すかクリックして次へ</div>
         <div id="start-label" role="status" aria-live="assertive" hidden><img id="start-image" alt=""></div>
         <div id="title-screen" class="intro-screen">
+            <img id="title-logo" src="assets/title/タイトル元画像.png" alt="" aria-hidden="true">
             <span id="title-message" hidden></span>
             <button id="start-button" class="hotspot" aria-label="ひとりであそぶ"></button>
             <button id="two-player-button" class="hotspot" aria-label="ふたりであそぶ"></button>
@@ -85,11 +88,11 @@
               <div class="control-cards">
                 <button class="control-card" data-control="keyboard" type="button">
                   <strong>キーボード操作</strong><span class="control-icon keyboard-icon" aria-hidden="true"></span><em></em>
-                  <span class="control-guide"><span><kbd>F / D</kbd> 左右パンチ</span><span><kbd>J / K</kbd> 左右によける</span><span><kbd>Space</kbd> すわる・ねむる</span><span><kbd>D＋F 長押し</kbd> ほえる</span><span class="control-struggle">せり合い：J / K を交互に連打</span></span>
+                  <span class="control-guide"><span><kbd>J / K</kbd> 左/右パンチ</span><span><kbd>D / F</kbd> 左/右によける</span><span><kbd>Space</kbd> すわる・ねむる</span><span><kbd>J＋K 長押し</kbd> ほえる</span><span class="control-struggle">せり合い：J / K を交互に連打</span></span>
                 </button>
                 <button class="control-card" data-control="mouse" type="button">
                   <strong>マウス操作</strong><span class="control-icon mouse-icon" aria-hidden="true"></span><em></em>
-                  <span class="control-guide"><span><kbd>左右クリック</kbd> パンチ</span><span><kbd>ホイール上下</kbd> 左右によける</span><span><kbd>ホイールクリック</kbd> すわる</span><span><kbd>左右同時押し</kbd> ほえる</span><span class="control-struggle">せり合い：クリック / ホイール</span></span>
+                  <span class="control-guide"><span><kbd>左/右クリック</kbd> 左/右パンチ</span><span><kbd>上/下ホイール</kbd> 左/右によける</span><span><kbd>ホイールクリック</kbd> すわる・ねむる</span><span><kbd>左/右同時押し</kbd> ほえる</span><span class="control-struggle">せり合い：ホイールを上/下交互に回す</span></span>
                 </button>
               </div>
             </div>
@@ -117,6 +120,17 @@
             <div id="ranking-list"></div>
             <button id="ranking-back" type="button">タイトルへ</button>
         </section>
+        <section id="pause-screen" hidden role="dialog" aria-modal="true" aria-label="一時停止">
+            <div id="pause-art">
+                <img src="assets/stop/一時停止%20.png" alt="">
+                <button id="pause-resume" type="button" aria-label="再開"></button>
+                <button id="pause-title" type="button" aria-label="タイトルに戻る"></button>
+            </div>
+            <div id="pause-confirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="pause-confirm-text">
+                <div><p id="pause-confirm-text">対戦を終了してタイトルへ戻りますか？</p><button id="pause-cancel" type="button">キャンセル</button><button id="pause-confirm-title" type="button">タイトルへ戻る</button></div>
+            </div>
+        </section>
+        <div id="screen-fade" aria-hidden="true"></div>
     </main>
 </body>
 </html>
