@@ -82,6 +82,8 @@ const resultLabel = document.getElementById("result-label");
 const resultImage = document.getElementById("result-image");
 const resultText = document.getElementById("result-text");
 const resultPrompt = document.getElementById("result-prompt");
+const outcomeScene = document.getElementById("outcome-scene");
+const outcomeCharacter = document.getElementById("outcome-character");
 let pendingResultAdvance = null;
 const cpuStaminaFill = document.querySelector(".cpu-gauges .stamina .gauge-fill");
 const cpuStaminaTrack = cpuStaminaFill.parentElement;
@@ -108,6 +110,11 @@ const scoreScreen = document.getElementById("score-screen");
 const scoreHeading = document.getElementById("score-heading");
 const scoreDetails = document.getElementById("score-details");
 const scoreContinue = document.getElementById("score-continue");
+const resultsScreen = document.getElementById("results-screen");
+const resultsOpponent = document.getElementById("results-opponent");
+const resultsPlayer = document.getElementById("results-player");
+const resultsTitle = document.getElementById("results-title");
+const resultsRegister = document.getElementById("results-register");
 const entryScreen = document.getElementById("entry-screen");
 const totalScoreLabel = document.getElementById("total-score");
 const recordForm = document.getElementById("record-form");
@@ -592,12 +599,14 @@ function configureStage(index) {
 
 function showTitle(message) {
     pendingResultAdvance = null;
+    outcomeScene.hidden = true;
     resultPrompt.hidden = true;
     carrotState.repickupBlockedUntil.player = 0;
     carrotState.repickupBlockedUntil.cpu = 0;
     startLabel.hidden = true;
     resultLabel.hidden = true;
     scoreScreen.hidden = true;
+    resultsScreen.hidden = true;
     entryScreen.hidden = true;
     rankingScreen.hidden = true;
     twoPlayerHelp.hidden = true;
@@ -613,14 +622,57 @@ function resetRunScore() {
 }
 
 function calculateStageScore(winner, remainingMs, hitsTaken, punchesLanded) {
-    const remainingSeconds = Math.floor(Math.max(0, Math.min(matchDuration, remainingMs)) / 1000);
-    const victory = winner === "player" ? 4000 : 0;
-    const time = remainingSeconds * 30;
-    const defense = Math.max(0, 2000 - hitsTaken * 200);
+    const remaining = Math.max(0, Math.min(matchDuration, remainingMs));
+    const remainingSeconds = Math.floor(remaining / 1000);
+    const victory = winner === "player" ? 5000 : 0;
+    const time = Math.floor(3000 * Math.max(0, Math.min(1, remaining / 70000)));
+    const defense = Math.max(0, 1000 - hitsTaken * 100);
     const attack = Math.min(1000, punchesLanded * 100);
     return { victory, time, defense, attack, remainingSeconds, hitsTaken, punchesLanded,
-        elapsedMs: matchDuration - Math.max(0, Math.min(matchDuration, remainingMs)),
+        elapsedMs: matchDuration - remaining,
         total: Math.min(10000, victory + time + defense + attack) };
+}
+
+function summarizeRunScore() {
+    const summary = { total: 0, victory: 0, time: 0, attack: 0, defense: 0, bestStageIndex: null };
+    runScore.stages.forEach((score, index) => {
+        if (!score) return;
+        summary.total += score.total;
+        for (const key of ["victory", "time", "attack", "defense"]) summary[key] += score[key];
+        if (summary.bestStageIndex === null || score.total >= runScore.stages[summary.bestStageIndex].total) {
+            summary.bestStageIndex = index;
+        }
+    });
+    return summary;
+}
+
+function totalRunScore() {
+    return summarizeRunScore().total;
+}
+
+function showResults(cleared) {
+    const score = summarizeRunScore();
+    const backgroundStage = cleared ? score.bestStageIndex : stageIndex;
+    const sleepImages = [
+        "assets/characters/cpu/1_Normal/sleep/Sleep1_enemy.png",
+        "assets/characters/cpu/2_Army/sleep/Sleep_enemy2.png",
+        "assets/characters/cpu/3_Champion/sleep/Sleep_enemy3.png",
+    ];
+    resultsScreen.style.setProperty("--results-background", `url("assets/backgrounds/背景_${stages[backgroundStage].background}.png")`);
+    resultsScreen.dataset.outcome = cleared ? "clear" : "loss";
+    resultsOpponent.hidden = !cleared;
+    if (cleared) {
+        resultsOpponent.src = sleepImages[backgroundStage];
+        resultsOpponent.dataset.stage = String(backgroundStage);
+    }
+    resultsPlayer.src = cleared ? sleepImages[0] : "assets/characters/player/loss/Player_Loss.png";
+    for (const [id, value] of [["results-total", score.total], ["results-victory", score.victory],
+        ["results-time", score.time], ["results-hit", score.attack], ["results-defense", score.defense]]) {
+        document.getElementById(id).textContent = id === "results-total" ? value.toLocaleString() : String(value);
+    }
+    resultsRegister.hidden = !cleared || !runScore.eligible;
+    resultsScreen.hidden = false;
+    resultsScreen.focus();
 }
 
 function showStageScore() {
@@ -630,8 +682,9 @@ function showStageScore() {
     for (const line of [
         `勝利ボーナス　${score.victory.toLocaleString()}点`,
         `タイムボーナス（残り${score.remainingSeconds}秒）　${score.time.toLocaleString()}点`,
-        `被弾ボーナス（${score.hitsTaken}回）　${score.defense.toLocaleString()}点`,
-        `攻撃命中ボーナス（${score.punchesLanded}回）　${score.attack.toLocaleString()}点`,
+        `ディフェンスボーナス（被弾${score.hitsTaken}回）　${score.defense.toLocaleString()}点`,
+        `ヒットボーナス（命中${score.punchesLanded}回）　${score.attack.toLocaleString()}点`,
+        ...(matchState.winner === "cpu" ? [`総合スコア　${totalRunScore().toLocaleString()}点`] : []),
     ]) {
         const row = document.createElement("p");
         row.textContent = line;
@@ -755,6 +808,7 @@ function tickMatchClock() {
 }
 
 function stopBattleActions() {
+    outcomeScene.hidden = true;
     stopBattleAudio();
     gameScreen.classList.remove("is-result-player", "is-result-cpu");
     struggleLockUntil.player = 0;
@@ -877,20 +931,28 @@ function finishMatch(winner, reason) {
             resultImage.src = winner === "player" ? "assets/logo/WIN.png" : "assets/logo/LOSS.png";
             resultImage.alt = gameMode === "2p" ? (winner === "player" ? "1P WIN" : "2P WIN") : (winner === "player" ? "WIN" : "LOSS");
             gameScreen.classList.add(winner === "player" ? "is-result-player" : "is-result-cpu");
-            if (winner === "player") showPlayerImage("assets/characters/cpu/1_Normal/eat/Eat_1.png");
-            else cpu.src = cpuImages.eat.standing;
+            outcomeScene.dataset.outcome = winner === "player" ? "win" : "lose";
+            outcomeScene.dataset.stage = String(winner === "player" ? 0 : stageIndex);
+            outcomeScene.style.setProperty("--outcome-background", `url("assets/backgrounds/背景_${stages[stageIndex].background}.png")`);
+            outcomeCharacter.src = winner === "player" ? "assets/characters/cpu/1_Normal/eat/Eat_1.png" : cpuImages.eat.standing;
+            outcomeScene.hidden = false;
         }
         resultLabel.hidden = false;
         const advanceResult = () => {
             if (generation !== matchState.generation) return;
             resultLabel.hidden = true;
+            outcomeScene.hidden = true;
             gameScreen.classList.remove("is-result-player", "is-result-cpu");
             if (gameMode === "2p") {
                 showTitle("2P対戦終了！");
             } else if (winner === null) {
                 startStage(stageIndex);
+            } else if (winner === "player" && stageIndex < stages.length - 1) {
+                startStage(stageIndex + 1);
+            } else if (winner === "cpu" || allCleared) {
+                showResults(allCleared);
             } else {
-                showStageScore();
+                showTitle("クリア！ 引き分けがあったためレコード登録はできません。");
             }
         };
         const allCleared = gameMode === "cpu" && winner === "player" && stageIndex === stages.length - 1 &&
@@ -905,6 +967,8 @@ function finishMatch(winner, reason) {
                 if (!allCleared) { transitionScreen(advanceResult); return; }
                 transitionScreen(() => {
                     if (generation !== matchState.generation) return;
+                    outcomeScene.hidden = true;
+                    gameScreen.classList.remove("is-result-player", "is-result-cpu");
                     resultLabel.dataset.result = "congratulation";
                     resultImage.src = "assets/logo/Congratulation!!.png";
                     resultImage.alt = "Congratulation!!";
@@ -930,6 +994,7 @@ function startStage(index) {
     configureStage(index);
     matchScore = { hitsTaken: 0, punchesLanded: 0, result: null };
     scoreScreen.hidden = true;
+    resultsScreen.hidden = true;
     titleScreen.hidden = true;
     matchState.winner = null;
     matchState.reason = null;
@@ -3164,7 +3229,7 @@ scoreContinue.addEventListener("click", () => transitionScreen(() => {
     } else if (stageIndex < stages.length - 1) {
         startStage(stageIndex + 1);
     } else if (runScore.eligible && runScore.stages.length === stages.length && runScore.stages.every(Boolean)) {
-        const total = runScore.stages.reduce((sum, score) => sum + score.total, 0);
+        const total = totalRunScore();
         totalScoreLabel.textContent = `総合スコア　${total.toLocaleString()}点`;
         recordName.value = "";
         recordError.textContent = "";
@@ -3174,6 +3239,21 @@ scoreContinue.addEventListener("click", () => transitionScreen(() => {
         showTitle("クリア！ 引き分けがあったためレコード登録はできません。");
     }
 }));
+resultsTitle.addEventListener("click", () => transitionScreen(() => {
+    resetRunScore();
+    showTitle("CPU戦 3ステージ連戦");
+}));
+resultsRegister.addEventListener("click", () => {
+    if (resultsScreen.hidden || resultsRegister.hidden || !runScore.eligible) return;
+    transitionScreen(() => {
+        resultsScreen.hidden = true;
+        totalScoreLabel.textContent = `総合スコア　${totalRunScore().toLocaleString()}点`;
+        recordName.value = "";
+        recordError.textContent = "";
+        entryScreen.hidden = false;
+        recordName.focus();
+    });
+});
 recordsButton.addEventListener("click", () => transitionScreen(showRanking));
 rankingBack.addEventListener("click", () => transitionScreen(() => showTitle("CPU戦 3ステージ連戦")));
 recordForm.addEventListener("submit", (event) => {
@@ -3181,7 +3261,7 @@ recordForm.addEventListener("submit", (event) => {
     if (screenTransitioning || entryScreen.hidden || !runScore.eligible || runScore.stages.length !== stages.length || !runScore.stages.every(Boolean)) return;
     const record = {
         name: Array.from(recordName.value.trim()).slice(0, 12).join("") || "PLAYER",
-        total: runScore.stages.reduce((sum, score) => sum + score.total, 0),
+        total: totalRunScore(),
         stages: runScore.stages.map(score => score.total),
         elapsedMs: runScore.stages.reduce((sum, score) => sum + score.elapsedMs, 0),
         registeredAt: new Date().toISOString(),
