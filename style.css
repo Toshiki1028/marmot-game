@@ -258,6 +258,8 @@ body {
 }
 
 .cpu-motion-ghost { z-index: 2; }
+.right-punch-pose { transform-origin:32% 95%; }
+.right-punch-preview { position:absolute; inset:0; z-index:110; overflow:hidden; background:inherit; pointer-events:none; }
 
 #battle-ui {
     --gauge-icon-size: 4.63cqh;
