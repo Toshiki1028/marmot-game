@@ -259,6 +259,8 @@ body {
 
 .cpu-motion-ghost { z-index: 2; }
 .right-punch-pose { transform-origin:32% 95%; }
+.right-punch-stand { inset:auto; width:130cqw; height:auto; left:-29.1667cqw; top:25cqh; transform-origin:50% 95%; }
+.right-punch-trail { filter:grayscale(1) sepia(.8) saturate(1.5) hue-rotate(155deg) brightness(1.15); }
 .right-punch-preview { position:absolute; inset:0; z-index:110; overflow:hidden; background:inherit; pointer-events:none; }
 
 #battle-ui {

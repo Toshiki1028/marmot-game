@@ -143,6 +143,12 @@ const punchImages = {
     2: "assets/characters/player/punch/Punch_Right_2 .png",
 };
 const rightPunchReadyImage = "assets/characters/player/punch/Punch_Right_1 .png";
+const rightPunchPreloads = [normalImage, rightPunchReadyImage, punchImages[2]].map(src => {
+    const image = new Image();
+    image.src = src;
+    image.decode?.().catch(() => {});
+    return image;
+});
 // 全画面PNGの位置は画面に対する割合（cqw / cqh）。コピー数や移動幅も調整できる。
 const actionTimeScale = 1.3;
 const actionTimings = {
@@ -245,7 +251,7 @@ const hitStaminaCost = 1;
 const dodgeRoarGain = 5;
 const punchInvulnerabilityDuration = 1500;
 const carrotRepickupDelay = 1500;
-const carrotDropHits = 3;
+const carrotDropHits = 2;
 const naturalRecoveryInterval = 1000;
 const sleepRecoveryInterval = 1000;
 const sleepRecoveryAmount = 2;
@@ -321,7 +327,7 @@ const cpuMotionOffsets = new Map();
 const pressedPunchButtons = new Set();
 let queuedPlayerPunch = null;
 let queuedSecondPlayerPunch = null;
-const chordRoar = { player: { timer: null, used: false }, cpu: { timer: null, used: false } };
+const chordRoar = { player: { timer: null, used: false, firstAt: 0 }, cpu: { timer: null, used: false, firstAt: 0 } };
 let rightPunchHoldTimer = null;
 let dodgePhase = null;
 let dodgeDirection = null;
@@ -1463,6 +1469,7 @@ function setCarrotHolder(holder) {
     updateEatingProgress();
     if (matchState.finished) return;
     updateStaminaRecovery();
+    updateCpuStaminaRecovery();
     clearPendingRoar();
     if (holder === "player" && punchPhase) cancelPunch();
     const previousHolder = carrotState.holder;
@@ -1936,6 +1943,8 @@ function startStruggle() {
     clearPendingRoar();
     clearTwoPlayerInput();
     pressedPunchButtons.clear();
+    playerKeyboardKeys.clear();
+    cpuMouseButtons.clear();
     struggleState.active = true;
     const generation = ++struggleState.generation;
     struggleState.endsAt = gameNow() + struggleDuration;
@@ -2548,37 +2557,76 @@ function clearMotionVisual(visual = playerVisual) {
     gameScreen.classList.remove(visual.className);
 }
 
-// 表示専用。打ち出し中の位置を固定した画像として残す。
-function rightPunchTransform(progress) {
-    const p = Math.max(0, Math.min(1, progress));
-    return `translate(${(-5.2 * (1 - p)).toFixed(3)}cqw, ${(2 * (1 - p)).toFixed(3)}cqh) scale(${(1.045 - .045 * p).toFixed(4)})`;
+// 表示時の姿勢を記録する。命中判定やパンチの進行時間には使わない。
+function rightPunchPose(elapsed) {
+    const smooth = n => { const t = Math.max(0, Math.min(1, n)); return t * t * (3 - 2 * t); };
+    const contactEnd = rightPunchMotion.windup + rightPunchMotion.contact;
+    let pose, depth, lean, phase;
+    if (elapsed < 400) {
+        const p = smooth(elapsed / 400);
+        pose = elapsed < 105 ? "stand" : "ready";
+        depth = -0.35 * p;
+        lean = 1.2 * p;
+        phase = "pull";
+    } else if (elapsed < rightPunchMotion.windup) {
+        const p = Math.pow((elapsed - 400) / (rightPunchMotion.windup - 400), 2);
+        pose = p < 0.48 ? "ready" : "punch";
+        depth = -0.35 + 1.35 * p;
+        lean = 1.2 - 2.5 * p;
+        phase = "launch";
+    } else if (elapsed < contactEnd) {
+        pose = "punch"; depth = 1; lean = -1.3; phase = "contact";
+    } else {
+        const p = smooth((elapsed - contactEnd) / rightPunchMotion.recovery);
+        pose = p < 0.34 ? "punch" : p < 0.82 ? "ready" : "stand";
+        depth = 1 - p;
+        lean = -1.3 * (1 - p);
+        phase = "return";
+    }
+    // PNG ごとの透明余白による腰・肩のずれを補正する。
+    const x = (pose === "ready" ? 3.1 : pose === "punch" ? -3.0 : 0) + depth * 2.2;
+    const y = (pose === "punch" ? 3.4 : 0) - depth * 1.8;
+    return { pose, phase, x, y, scale: 1 - depth * 0.04, angle: lean };
 }
 
-function drawRightPunchTrail(visual, now, progress, showTrail = true) {
+function drawRightPunchTrail(visual, elapsed, showTrail = true) {
     const trail = visual.rightTrail;
     if (!trail) return;
     const leader = trail.leader;
-    const readyPose = progress < .2;
-    leader.src = readyPose ? rightPunchReadyImage : punchImages[2];
-    leader.style.transform = progress < 0 ? "" : readyPose
-        ? `translate(${(-1.5 * progress).toFixed(3)}cqw, ${(progress * .5).toFixed(3)}cqh) scale(${(1.045 - .045 * progress).toFixed(4)})`
-        : rightPunchTransform(progress);
-    if (showTrail && progress >= 0 && progress < 1 && now - trail.lastSample >= 24) {
+    const state = rightPunchPose(elapsed);
+    const src = state.pose === "stand" ? normalImage : state.pose === "ready" ? rightPunchReadyImage : punchImages[2];
+    if (leader.getAttribute("src") !== src) leader.src = src;
+    leader.classList.toggle("right-punch-stand", state.pose === "stand");
+    leader.style.transform = `translate(${state.x.toFixed(3)}cqw, ${state.y.toFixed(3)}cqh) rotate(${state.angle.toFixed(3)}deg) scale(${state.scale.toFixed(4)})`;
+    if (state.phase === "return" && state.pose === "stand") {
+        for (const sample of trail.samples) {
+            sample.image.remove();
+            const index = visual.layers.indexOf(sample.image);
+            if (index !== -1) visual.layers.splice(index, 1);
+        }
+        trail.samples = [];
+        return;
+    }
+    const interval = state.phase === "launch" ? 28 : state.phase === "pull" ? 65 : 55;
+    const lifetime = state.phase === "launch" ? 205 : state.phase === "pull" ? 130 : 115;
+    const opacity = state.phase === "launch" ? 0.55 : state.phase === "pull" ? 0.24 : 0.22;
+    if (showTrail && state.phase !== "contact" && elapsed > 35 && elapsed - trail.lastSample >= interval) {
         const image = leader.cloneNode();
-        image.style.opacity = "0.55";
+        image.classList.add("right-punch-trail");
+        image.style.opacity = String(opacity);
         trail.container.insertBefore(image, leader);
         visual.layers.push(image);
-        trail.samples.push({ image, time: now });
-        trail.lastSample = now;
+        trail.samples.push({ image, time: elapsed, lifetime, opacity });
+        trail.lastSample = elapsed;
     }
-    while (trail.samples.length > 7 || (trail.samples.length && now - trail.samples[0].time >= 190)) {
-        const sample = trail.samples.shift();
-        sample.image.remove();
-        visual.layers.splice(visual.layers.indexOf(sample.image), 1);
-    }
-    for (const sample of trail.samples) {
-        const age = Math.min(1, (now - sample.time) / 190);
-        sample.image.style.opacity = String(Math.max(0, .58 - .43 * age));
+    for (const sample of [...trail.samples]) {
+        const age = (elapsed - sample.time) / sample.lifetime;
+        if (age >= 1 || trail.samples.length > 7) {
+            sample.image.remove();
+            trail.samples.splice(trail.samples.indexOf(sample), 1);
+            const index = visual.layers.indexOf(sample.image);
+            if (index !== -1) visual.layers.splice(index, 1);
+        } else sample.image.style.opacity = String(sample.opacity * (1 - 0.75 * Math.max(0, age)));
     }
 }
 
@@ -2589,19 +2637,16 @@ function startRightPunchVisual(generation) {
     leader.className = "motion-ghost right-punch-pose";
     leader.alt = "";
     leader.setAttribute("aria-hidden", "true");
-    leader.src = rightPunchReadyImage;
+    leader.src = normalImage;
     gameScreen.appendChild(leader);
     playerVisual.layers.push(leader);
     playerVisual.rightTrail = { leader, container: gameScreen, samples: [], lastSample: -Infinity };
     gameScreen.classList.add(playerVisual.className);
     const started = gameNow();
-    const launchDuration = 160;
     const draw = now => {
         if (visualGeneration !== playerVisual.generation || generation !== punchGeneration || matchState.finished) return;
         const elapsed = now - started;
-        const progress = elapsed < rightPunchMotion.windup - launchDuration ? -1 :
-            Math.min(1, (elapsed - (rightPunchMotion.windup - launchDuration)) / launchDuration);
-        drawRightPunchTrail(playerVisual, now, progress);
+        drawRightPunchTrail(playerVisual, elapsed);
         playerVisual.frame = gameRequestAnimationFrame(draw);
     };
     draw(started);
@@ -2624,7 +2669,7 @@ window.debugRightPunchPreview = (mode = "normal") => {
     const leader = document.createElement("img");
     leader.className = "motion-ghost right-punch-pose";
     leader.alt = "";
-    leader.src = rightPunchReadyImage;
+    leader.src = normalImage;
     element.appendChild(leader);
     gameScreen.appendChild(element);
     const visual = { layers: [leader], rightTrail: { leader, container: element, samples: [], lastSample: -Infinity } };
@@ -2639,9 +2684,7 @@ window.debugRightPunchPreview = (mode = "normal") => {
             window.debugStopRightPunchPreview();
             return;
         }
-        const p = elapsed < rightPunchMotion.windup - 160 ? -1 : Math.min(1, (elapsed - (rightPunchMotion.windup - 160)) / 160);
-        if (elapsed < rightPunchMotion.windup + rightPunchMotion.contact) drawRightPunchTrail(visual, elapsed, p, mode !== "off");
-        else { for (const sample of visual.rightTrail.samples) sample.image.remove(); visual.rightTrail.samples = []; leader.src = normalImage; leader.style.transform = ""; }
+        drawRightPunchTrail(visual, elapsed, mode !== "off");
         preview.frame = gameRequestAnimationFrame(draw);
     };
     draw(start);
@@ -2806,7 +2849,6 @@ function startPunch(button) {
         punchTimer = gameSetTimeout(() => {
             if (generation !== punchGeneration || matchState.finished) return;
             punchPhase = "recovery";
-            if (button === 2) clearMotionVisual();
             player.style.transform = "";
             player.style.transformOrigin = "";
             showPlayerImage(normalImage);
@@ -2891,6 +2933,10 @@ function cancelRoarWarning(target) {
 }
 
 function applyRoarToTarget(target) {
+    updateEatingProgress();
+    if (matchState.finished) return;
+    updateStaminaRecovery();
+    updateCpuStaminaRecovery();
     const round = matchState.generation;
     gameSetTimeout(() => {
         if (!matchState.finished && round === matchState.generation) releaseRoarTarget(target);
@@ -2963,6 +3009,7 @@ function resolveRoarWarning(generation) {
     clearRoarWarning();
     roarState.phase = "effect";
     applyRoarToTarget(target);
+    if (matchState.finished) return;
     if (attacker === "player") playRoarVisual();
     else playCpuRoarVisual();
     roarState.effectTimer = gameSetTimeout(() => finishRoarEffect(generation, target), roarDuration);
@@ -3047,15 +3094,24 @@ function handlePunchInput(side, button) {
     if (bothPunchesHeld(side)) {
         if (side === "player") { queuedPlayerPunch = null; clearPendingRoar(); }
         else queuedSecondPlayerPunch = null;
+        const punching = side === "player" ? punchPhase !== null : cpuState.mode === "punching";
+        const state = chordRoar[side];
+        if (!punching && !state.used && gameNow() - state.firstAt <= roarInputWindow && beginRoar(side)) {
+            state.used = true;
+            return;
+        }
         scheduleChordRoar(side);
         return;
     }
+    chordRoar[side].firstAt = gameNow();
     if (side === "player") {
+        if (fatigued || playerRoarStunned || playerCounterStunned) return;
         if (punchPhase !== null) { queuedPlayerPunch = button; return; }
-        if (actionInProgress || fatigued) return;
+        if (actionInProgress) return;
         if (playerState.mode === "sleeping" || playerState.mode === "sittingEating") { startStandUp(); return; }
         if (!playerState.hasCarrot) startPunch(button);
     } else {
+        if (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned) return;
         if (cpuState.mode === "punching") { queuedSecondPlayerPunch = button === 0 ? "left" : "right"; return; }
         if (cpuState.mode === "sleeping" || cpuState.mode === "sittingEating") startCpuStandUp();
         else startCpuPunch(button === 0 ? "left" : "right");
