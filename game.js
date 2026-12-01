@@ -82,6 +82,11 @@ const resultLabel = document.getElementById("result-label");
 const resultImage = document.getElementById("result-image");
 const resultText = document.getElementById("result-text");
 const resultPrompt = document.getElementById("result-prompt");
+const resultShade = document.getElementById("result-shade");
+const winnerMarker = document.getElementById("winner-marker");
+const resultActions = document.getElementById("result-actions");
+const resultRematch = document.getElementById("result-rematch");
+const resultTitle = document.getElementById("result-title");
 const outcomeScene = document.getElementById("outcome-scene");
 const outcomeCharacter = document.getElementById("outcome-character");
 let pendingResultAdvance = null;
@@ -139,11 +144,12 @@ const sleepingImage = "assets/characters/player/sleep/Sleep_1P.png";
 const sleepingBubbleImage = "assets/characters/player/sleep/Sleep2_1P.png";
 const eatingImages = { standing: "assets/characters/player/eat/eat1_1P.png", sitting: "assets/characters/player/eat/eat2_1P.png" };
 const punchImages = {
-    0: "assets/characters/player/punch/Punch_left_full.png",
+    0: "assets/characters/player/punch/Punch_Left_2 .png",
     2: "assets/characters/player/punch/Punch_Right_2 .png",
 };
 const rightPunchReadyImage = "assets/characters/player/punch/Punch_Right_1 .png";
-const rightPunchPreloads = [normalImage, rightPunchReadyImage, punchImages[2]].map(src => {
+const leftPunchReadyImage = "assets/characters/player/punch/Punch_Left_1 .png";
+const rightPunchPreloads = [normalImage, rightPunchReadyImage, punchImages[2], leftPunchReadyImage, punchImages[0]].map(src => {
     const image = new Image();
     image.src = src;
     image.decode?.().catch(() => {});
@@ -197,13 +203,15 @@ function makeMotionConfig(image, direction, windup, windupHold, contact, recover
 }
 const leftPunchMotion = makeMotionConfig("assets/characters/player/punch/Punch_Left_1P_afterimage.png", -1, punchTimings.left.windup, punchTimings.left.hold, punchTimings.left.contact, punchTimings.left.recovery);
 const dodgeImages = {
-    left: "assets/characters/player/dodge/Dodge_Left_1P.png",
-    right: "assets/characters/player/dodge/Dodge_Right_1P.png",
+    left: ["assets/characters/player/dodge/Dodge_Left_1.png", "assets/characters/player/dodge/Dodge_Left_2.png"],
+    right: ["assets/characters/player/dodge/Dodge_Right_1.png", "assets/characters/player/dodge/Dodge_Right_2.png"],
 };
-const dodgeMotions = {
-    left: makeMotionConfig("assets/characters/player/dodge/Dodge_Left_afterimage_1P.png", -1, dodgeTiming.windup, dodgeTiming.hold, dodgeTiming.contact, dodgeTiming.recovery),
-    right: makeMotionConfig("assets/characters/player/dodge/Dodge_Right_afterimage_1P.png", 1, dodgeTiming.windup, dodgeTiming.hold, dodgeTiming.contact, dodgeTiming.recovery),
-};
+const dodgePreloads = Object.values(dodgeImages).flat().map(src => {
+    const image = new Image();
+    image.src = src;
+    image.decode?.().catch(() => {});
+    return image;
+});
 const roarImage = "assets/characters/player/roar/Roar_1P.png";
 const sitAfterimage1 = normalImage;
 const sitAfterimage2 = "assets/characters/player/sit/Sit_1P.png";
@@ -242,7 +250,7 @@ const fightIntroDuration = 800;
 const roarWarningDuration = 600;
 const roarTargetLockDuration = 3000; // 命中時からの合計時間
 const roarCounterLockDuration = 2000;
-const eatingPercentPerSecond = 5;
+const eatingPercentPerSecond = 3.75;
 const maxStamina = 10;
 const punchStaminaCost = 0.75;
 const dodgeStaminaCost = 1;
@@ -287,10 +295,11 @@ const stages = [
     { name: "STAGE 2", rank: "A", character: "軍曹", background: "草原", label: "STAGE2.png" },
     { name: "FINAL STAGE", rank: "B", character: "チャンピオン", background: "リング", label: "STAGE3.png" },
 ];
-const logoPaths = ["STAGE1.png", "STAGE2.png", "STAGE3.png", "FIGHT!!.png", "WIN.png", "LOSS.png", "Congratulation!!.png"];
+const logoUrl = name => `assets/logo/${name}?v=20261201`;
+const logoPaths = ["STAGE1.png", "STAGE2.png", "STAGE3.png", "FIGHT!!.png", "FINISH.png", "WIN.png", "WIN_1PP.png", "WIN_2P.png", "LOSS.png", "DRAW.png", "Congratulation!!.png"];
 const logoPreloads = logoPaths.map(name => {
     const image = new Image();
-    image.src = `assets/logo/${name}`;
+    image.src = logoUrl(name);
     image.decode?.().catch(() => {});
     return image;
 });
@@ -602,11 +611,12 @@ function configureStage(index) {
     };
     prepareCpuMotionImages(cpuImages.afterimage);
     gameScreen.style.backgroundImage = `url("assets/backgrounds/背景_${stage.background}.png")`;
-    stageLabel.src = `assets/logo/${stage.label}`;
+    stageLabel.src = logoUrl(stage.label);
     stageLabel.alt = stage.name;
 }
 
 function showTitle(message) {
+    clearResultPresentation();
     pendingResultAdvance = null;
     outcomeScene.hidden = true;
     resultPrompt.hidden = true;
@@ -623,6 +633,18 @@ function showTitle(message) {
     controlChoices = { player: null, cpu: null };
     titleMessage.textContent = message;
     titleScreen.hidden = false;
+}
+
+function clearResultPresentation() {
+    resultShade.hidden = true;
+    winnerMarker.hidden = true;
+    resultActions.hidden = true;
+    delete gameScreen.dataset.resultMode;
+    delete gameScreen.dataset.resultWinner;
+    for (const character of [player, cpu]) {
+        character.style.removeProperty("transform");
+        character.style.removeProperty("transform-origin");
+    }
 }
 
 function resetRunScore() {
@@ -919,12 +941,18 @@ function finishMatch(winner, reason) {
     matchState.winner = winner;
     matchState.reason = reason;
     matchState.generation += 1;
+    const finalPoses = [player, cpu].map(character => ({
+        src: character.getAttribute("src"),
+        transform: getComputedStyle(character).transform,
+        origin: getComputedStyle(character).transformOrigin,
+    }));
     stopMatchClock();
     stopBattleActions();
-    playerState.mode = playerState.hasCarrot ? "eating" : "normal";
-    cpuState.mode = carrotState.holder === "cpu" ? "eating" : "normal";
-    showCurrentState();
-    showCpuCurrentState();
+    [player, cpu].forEach((character, index) => {
+        character.src = finalPoses[index].src;
+        character.style.transform = finalPoses[index].transform;
+        character.style.transformOrigin = finalPoses[index].origin;
+    });
     finishLabel.hidden = false;
     resultLabel.hidden = true;
     resultPrompt.hidden = true;
@@ -933,25 +961,25 @@ function finishMatch(winner, reason) {
     matchState.finishTimer = gameSetTimeout(() => {
         if (!matchState.finished || generation !== matchState.generation) return;
         finishLabel.hidden = true;
-        resultLabel.dataset.result = winner === "player" ? "win" : winner === "cpu" ? "lose" : "draw";
-        resultText.textContent = winner === null ? "DRAW" : "";
-        resultImage.hidden = winner === null;
-        if (winner !== null) {
-            resultImage.src = winner === "player" ? "assets/logo/WIN.png" : "assets/logo/LOSS.png";
-            resultImage.alt = gameMode === "2p" ? (winner === "player" ? "1P WIN" : "2P WIN") : (winner === "player" ? "WIN" : "LOSS");
-            gameScreen.classList.add(winner === "player" ? "is-result-player" : "is-result-cpu");
-            outcomeScene.dataset.outcome = winner === "player" ? "win" : "lose";
-            outcomeScene.dataset.stage = String(winner === "player" ? 0 : stageIndex);
-            outcomeScene.style.setProperty("--outcome-background", `url("assets/backgrounds/背景_${stages[stageIndex].background}.png")`);
-            outcomeCharacter.src = winner === "player" ? "assets/characters/cpu/1_Normal/eat/Eat_1.png" : cpuImages.eat.standing;
-            outcomeScene.hidden = false;
+        const resultKind = winner === null ? "draw" : gameMode === "cpu" && winner === "cpu" ? "lose" : "win";
+        const logo = winner === null ? "DRAW.png" : gameMode === "2p" ? (winner === "player" ? "WIN_1PP.png" : "WIN_2P.png") : (winner === "player" ? "WIN.png" : "LOSS.png");
+        resultLabel.dataset.result = resultKind;
+        resultText.textContent = "";
+        resultImage.hidden = false;
+        resultImage.src = logoUrl(logo);
+        resultImage.alt = winner === null ? "DRAW" : gameMode === "2p" ? (winner === "player" ? "1P WIN" : "2P WIN") : (winner === "player" ? "WIN" : "LOSS");
+        gameScreen.dataset.resultMode = gameMode;
+        gameScreen.dataset.resultWinner = winner || "draw";
+        resultShade.hidden = false;
+        if (gameMode === "2p" && winner !== null) {
+            winnerMarker.textContent = winner === "player" ? "1P" : "2P";
+            winnerMarker.hidden = false;
         }
         resultLabel.hidden = false;
         const advanceResult = () => {
             if (generation !== matchState.generation) return;
             resultLabel.hidden = true;
-            outcomeScene.hidden = true;
-            gameScreen.classList.remove("is-result-player", "is-result-cpu");
+            clearResultPresentation();
             if (gameMode === "2p") {
                 showTitle("2P対戦終了！");
             } else if (winner === null) {
@@ -966,7 +994,9 @@ function finishMatch(winner, reason) {
         };
         const allCleared = gameMode === "cpu" && winner === "player" && stageIndex === stages.length - 1 &&
             runScore.stages.length === stages.length && stages.every((_, index) => runScore.stages[index]?.victory > 0);
-        if (winner === null) {
+        if (gameMode === "2p") {
+            resultActions.hidden = false;
+        } else if (winner === null) {
             // Draws keep their existing automatic restart behavior.
             matchState.resultTimer = gameSetTimeout(advanceResult, resultDisplayDuration);
         } else {
@@ -976,10 +1006,9 @@ function finishMatch(winner, reason) {
                 if (!allCleared) { transitionScreen(advanceResult); return; }
                 transitionScreen(() => {
                     if (generation !== matchState.generation) return;
-                    outcomeScene.hidden = true;
-                    gameScreen.classList.remove("is-result-player", "is-result-cpu");
+                    clearResultPresentation();
                     resultLabel.dataset.result = "congratulation";
-                    resultImage.src = "assets/logo/Congratulation!!.png";
+                    resultImage.src = logoUrl("Congratulation!!.png");
                     resultImage.alt = "Congratulation!!";
                     matchState.resultTimer = gameSetTimeout(() => transitionScreen(advanceResult), resultDisplayDuration);
                 });
@@ -990,6 +1019,7 @@ function finishMatch(winner, reason) {
 }
 
 function startStage(index) {
+    clearResultPresentation();
     window.debugStopRightPunchPreview();
     pendingResultAdvance = null;
     resultPrompt.hidden = true;
@@ -1067,14 +1097,14 @@ function startStage(index) {
     startLabel.hidden = true;
     void startLabel.offsetWidth; // 同じ演出を途中で再開した場合もアニメーションを先頭から再生する。
     startLabel.dataset.phase = "stage";
-    startImage.src = `assets/logo/${stages[index].label}`;
+    startImage.src = logoUrl(stages[index].label);
     startImage.alt = stages[index].name;
     startLabel.hidden = false;
     const generation = matchState.generation;
     matchState.finishTimer = gameSetTimeout(() => {
         if (generation !== matchState.generation) return;
         startLabel.dataset.phase = "fight";
-        startImage.src = "assets/logo/FIGHT!!.png";
+        startImage.src = logoUrl("FIGHT!!.png");
         startImage.alt = "FIGHT!";
         matchState.finishTimer = gameSetTimeout(() => {
             if (generation !== matchState.generation) return;
@@ -1092,6 +1122,17 @@ function startStage(index) {
         }, fightIntroDuration);
     }, stageIntroDuration);
 }
+
+resultRematch.addEventListener("click", () => {
+    if (screenTransitioning || resultActions.hidden || gameMode !== "2p") return;
+    resultActions.hidden = true;
+    transitionScreen(() => startStage(0));
+});
+resultTitle.addEventListener("click", () => {
+    if (screenTransitioning || resultActions.hidden || gameMode !== "2p") return;
+    resultActions.hidden = true;
+    transitionScreen(() => showTitle(""));
+});
 
 function restartStage1() { resetRunScore(); startStage(0); }
 window.debugRestartStage1 = restartStage1;
@@ -1678,7 +1719,7 @@ function cancelStandUp() {
 
 function startDodge(direction) {
     if (isStruggleLocked("player")) return;
-    if (matchState.finished || struggleState.active || actionInProgress || fatigued || stamina < dodgeStaminaCost || playerRoarStunned || playerCounterStunned || !dodgeMotions[direction]) return;
+    if (matchState.finished || struggleState.active || actionInProgress || fatigued || stamina < dodgeStaminaCost || playerRoarStunned || playerCounterStunned || !dodgeImages[direction]) return;
 
     updateEatingProgress();
     if (matchState.finished) return;
@@ -1694,24 +1735,23 @@ function startDodge(direction) {
     dodgeCausedFatigue = fatigued && stamina === 0;
     const generation = ++dodgeGeneration;
     const visualGeneration = ++dodgeVisualGeneration;
-    const motion = dodgeMotions[direction];
     const isVisualCurrent = () => generation === dodgeGeneration && visualGeneration === dodgeVisualGeneration && !matchState.finished;
-    animateMotionVisual(motion, false, generation, isVisualCurrent);
+    clearMotionVisual();
+    showDodgeFrame(dodgeImages[direction][0]);
     dodgeVisualTimer = gameSetTimeout(() => {
         if (!isVisualCurrent()) return;
-        clearMotionVisual();
-        showPlayerImage(dodgeImages[direction], true, false, motion.endPosition);
+        showDodgeFrame(dodgeImages[direction][1]);
         dodgeVisualTimer = gameSetTimeout(() => {
             if (!isVisualCurrent()) return;
-            animateMotionVisual(motion, true, generation, isVisualCurrent);
+            showDodgeFrame(dodgeImages[direction][0]);
             dodgeVisualTimer = gameSetTimeout(() => {
                 if (!isVisualCurrent()) return;
                 clearMotionVisual();
                 dodgeVisualTimer = null;
                 showCurrentState();
-            }, motion.recovery);
-        }, motion.contact);
-    }, motion.windup);
+            }, dodgeDurations.recovery);
+        }, dodgeDurations.pose);
+    }, dodgeDurations.start);
     dodgeTimer = gameSetTimeout(() => {
         if (generation !== dodgeGeneration) return;
         dodgePhase = "pose";
@@ -2554,24 +2594,60 @@ function clearMotionVisual(visual = playerVisual) {
     visual.punchSamples = [];
     visual.punchLastSample = null;
     visual.rightTrail = null;
+    visual.dodgeTrails = [];
     gameScreen.classList.remove(visual.className);
 }
 
+// 直前の姿勢をパンチと同じ画像レイヤーとして残し、ゲーム時間で減衰させる。
+function showDodgeFrame(src) {
+    const previous = player.cloneNode(false);
+    const style = getComputedStyle(player);
+    previous.removeAttribute("id");
+    previous.className = "dodge-trail";
+    previous.alt = "";
+    previous.setAttribute("aria-hidden", "true");
+    for (const property of ["left", "top", "width", "height", "transform", "transform-origin"]) {
+        previous.style.setProperty(property, style.getPropertyValue(property));
+    }
+    previous.style.opacity = "0.3";
+    gameScreen.insertBefore(previous, player);
+    playerVisual.layers.push(previous);
+    const trails = playerVisual.dodgeTrails || (playerVisual.dodgeTrails = []);
+    trails.push({ image: previous, started: gameNow() });
+    if (playerVisual.frame === null) {
+        const fadeTrails = now => {
+            for (const trail of [...trails]) {
+                const progress = Math.min(1, (now - trail.started) / 120);
+                trail.image.style.opacity = String(0.3 * (1 - progress));
+                if (progress >= 1) {
+                    trail.image.remove();
+                    trails.splice(trails.indexOf(trail), 1);
+                    const index = playerVisual.layers.indexOf(trail.image);
+                    if (index !== -1) playerVisual.layers.splice(index, 1);
+                }
+            }
+            playerVisual.frame = trails.length ? gameRequestAnimationFrame(fadeTrails) : null;
+        };
+        playerVisual.frame = gameRequestAnimationFrame(fadeTrails);
+    }
+    showPlayerImage(src);
+}
+
 // 表示時の姿勢を記録する。命中判定やパンチの進行時間には使わない。
-function rightPunchPose(elapsed) {
+function rightPunchPose(elapsed, side = "right") {
     const smooth = n => { const t = Math.max(0, Math.min(1, n)); return t * t * (3 - 2 * t); };
     const contactEnd = rightPunchMotion.windup + rightPunchMotion.contact;
     let pose, depth, lean, phase;
     if (elapsed < 400) {
         const p = smooth(elapsed / 400);
         pose = elapsed < 105 ? "stand" : "ready";
-        depth = -0.35 * p;
+        depth = -0.55 * p;
         lean = 1.2 * p;
         phase = "pull";
     } else if (elapsed < rightPunchMotion.windup) {
         const p = Math.pow((elapsed - 400) / (rightPunchMotion.windup - 400), 2);
         pose = p < 0.48 ? "ready" : "punch";
-        depth = -0.35 + 1.35 * p;
+        depth = -0.55 + 1.55 * p;
         lean = 1.2 - 2.5 * p;
         phase = "launch";
     } else if (elapsed < contactEnd) {
@@ -2584,17 +2660,23 @@ function rightPunchPose(elapsed) {
         phase = "return";
     }
     // PNG ごとの透明余白による腰・肩のずれを補正する。
-    const x = (pose === "ready" ? 3.1 : pose === "punch" ? -3.0 : 0) + depth * 2.2;
-    const y = (pose === "punch" ? 3.4 : 0) - depth * 1.8;
-    return { pose, phase, x, y, scale: 1 - depth * 0.04, angle: lean };
+    const x = side === "left"
+        ? (pose === "stand" ? 0 : -1.5) - depth * 2.2
+        : (pose === "ready" ? 3.1 : pose === "punch" ? -3.0 : 0) + depth * 2.2;
+    const y = side === "left"
+        ? (pose === "stand" ? 0 : 0.6) - depth * 0.45
+        : (pose === "punch" ? 3.4 : 0) - depth * 1.8;
+    return { pose, phase, x, y, depth, scale: 1 - depth * 0.04, angle: lean };
 }
 
-function drawRightPunchTrail(visual, elapsed, showTrail = true) {
+function drawRightPunchTrail(visual, elapsed, showTrail = true, side = "right") {
     const trail = visual.rightTrail;
     if (!trail) return;
     const leader = trail.leader;
-    const state = rightPunchPose(elapsed);
-    const src = state.pose === "stand" ? normalImage : state.pose === "ready" ? rightPunchReadyImage : punchImages[2];
+    const state = rightPunchPose(elapsed, side);
+    const src = state.pose === "stand" ? normalImage : state.pose === "ready"
+        ? (side === "left" ? leftPunchReadyImage : rightPunchReadyImage)
+        : punchImages[side === "left" ? 0 : 2];
     if (leader.getAttribute("src") !== src) leader.src = src;
     leader.classList.toggle("right-punch-stand", state.pose === "stand");
     leader.style.transform = `translate(${state.x.toFixed(3)}cqw, ${state.y.toFixed(3)}cqh) rotate(${state.angle.toFixed(3)}deg) scale(${state.scale.toFixed(4)})`;
@@ -2603,20 +2685,42 @@ function drawRightPunchTrail(visual, elapsed, showTrail = true) {
             sample.image.remove();
             const index = visual.layers.indexOf(sample.image);
             if (index !== -1) visual.layers.splice(index, 1);
+            if (sample.backImage) {
+                sample.backImage.remove();
+                const backIndex = visual.layers.indexOf(sample.backImage);
+                if (backIndex !== -1) visual.layers.splice(backIndex, 1);
+            }
         }
         trail.samples = [];
         return;
     }
     const interval = state.phase === "launch" ? 28 : state.phase === "pull" ? 65 : 55;
     const lifetime = state.phase === "launch" ? 205 : state.phase === "pull" ? 130 : 115;
-    const opacity = state.phase === "launch" ? 0.55 : state.phase === "pull" ? 0.24 : 0.22;
+    // 引きと打ち出しの履歴はカメラ側、戻りの履歴は奥側に置く。
+    // 作成済みの残像の順序は切り返しで変更せず、それぞれの寿命で消す。
+    const inFront = state.phase === "pull" || state.phase === "launch";
+    const opacity = state.phase === "launch" ? 0.08 : state.phase === "pull" ? 0.14 : 0.22;
     if (showTrail && state.phase !== "contact" && elapsed > 35 && elapsed - trail.lastSample >= interval) {
         const image = leader.cloneNode();
         image.classList.add("right-punch-trail");
         image.style.opacity = String(opacity);
-        trail.container.insertBefore(image, leader);
+        // 本体は動かさず、残像の横方向だけ反対の軌道へ配置する。
+        // 寿命の中ほどまでの移動量を使い、生成後の位置は固定する。
+        const futureDepth = rightPunchPose(elapsed + lifetime / 2, side).depth;
+        const horizontalShift = (side === "right" ? 1 : -1) * 4.4 * (futureDepth - state.depth);
+        image.style.transform = `translate(${(state.x + horizontalShift).toFixed(3)}cqw, ${state.y.toFixed(3)}cqh) rotate(${state.angle.toFixed(3)}deg) scale(${state.scale.toFixed(4)})`;
+        // 打ち出しの輪郭は従来どおり背後にも残し、薄い前面だけで奥行きを加える。
+        let backImage = null;
+        const backOpacity = side === "left" && state.pose === "ready" ? 0.12 : 0.55;
+        if (state.phase === "launch") {
+            backImage = image.cloneNode();
+            backImage.style.opacity = String(backOpacity);
+            trail.container.insertBefore(backImage, leader);
+            visual.layers.push(backImage);
+        }
+        trail.container.insertBefore(image, inFront ? leader.nextSibling : leader);
         visual.layers.push(image);
-        trail.samples.push({ image, time: elapsed, lifetime, opacity });
+        trail.samples.push({ image, backImage, backOpacity, time: elapsed, lifetime, opacity });
         trail.lastSample = elapsed;
     }
     for (const sample of [...trail.samples]) {
@@ -2626,11 +2730,20 @@ function drawRightPunchTrail(visual, elapsed, showTrail = true) {
             trail.samples.splice(trail.samples.indexOf(sample), 1);
             const index = visual.layers.indexOf(sample.image);
             if (index !== -1) visual.layers.splice(index, 1);
-        } else sample.image.style.opacity = String(sample.opacity * (1 - 0.75 * Math.max(0, age)));
+            if (sample.backImage) {
+                sample.backImage.remove();
+                const backIndex = visual.layers.indexOf(sample.backImage);
+                if (backIndex !== -1) visual.layers.splice(backIndex, 1);
+            }
+        } else {
+            const fade = 1 - 0.75 * Math.max(0, age);
+            sample.image.style.opacity = String(sample.opacity * fade);
+            if (sample.backImage) sample.backImage.style.opacity = String(sample.backOpacity * fade);
+        }
     }
 }
 
-function startRightPunchVisual(generation) {
+function startRightPunchVisual(generation, side = "right") {
     clearMotionVisual();
     const visualGeneration = playerVisual.generation;
     const leader = document.createElement("img");
@@ -2646,7 +2759,7 @@ function startRightPunchVisual(generation) {
     const draw = now => {
         if (visualGeneration !== playerVisual.generation || generation !== punchGeneration || matchState.finished) return;
         const elapsed = now - started;
-        drawRightPunchTrail(playerVisual, elapsed);
+        drawRightPunchTrail(playerVisual, elapsed, true, side);
         playerVisual.frame = gameRequestAnimationFrame(draw);
     };
     draw(started);
@@ -2660,7 +2773,7 @@ window.debugStopRightPunchPreview = () => {
     rightPunchPreview.element.remove();
     rightPunchPreview = null;
 };
-window.debugRightPunchPreview = (mode = "normal") => {
+function debugPlayerPunchPreview(side, mode = "normal") {
     if (!["normal", "slow", "off"].includes(mode)) return "normal / slow / off を指定してください";
     if (!matchState.finished || titleScreen.hidden || gamePaused) return "タイトル画面で実行してください";
     window.debugStopRightPunchPreview();
@@ -2684,12 +2797,15 @@ window.debugRightPunchPreview = (mode = "normal") => {
             window.debugStopRightPunchPreview();
             return;
         }
-        drawRightPunchTrail(visual, elapsed, mode !== "off");
+        drawRightPunchTrail(visual, elapsed, mode !== "off", side);
         preview.frame = gameRequestAnimationFrame(draw);
     };
     draw(start);
-    return `右パンチ表示プレビュー: ${mode}`;
-};
+    return `${side === "left" ? "左" : "右"}パンチ表示プレビュー: ${mode}`;
+}
+window.debugRightPunchPreview = (mode = "normal") => debugPlayerPunchPreview("right", mode);
+window.debugLeftPunchPreview = (mode = "normal") => debugPlayerPunchPreview("left", mode);
+window.debugStopLeftPunchPreview = () => window.debugStopRightPunchPreview();
 
 function applyPunchTransform(element, config, progress, isCpu) {
     if (!isCpu) {
@@ -2833,17 +2949,11 @@ function startPunch(button) {
     maybeCpuDodge(attackDirection, generation);
 
     const motion = { ...(button === 2 ? rightPunchMotion : leftPunchMotion), punchVisual: { image: punchImages[button], direction: button === 0 ? -1 : 1, heads: punchVisualSettings.playerHead, side: button === 0 ? "left" : "right" } };
-    if (button === 2) startRightPunchVisual(generation);
-    else animateMotionVisual(motion, false, generation);
+    startRightPunchVisual(generation, button === 0 ? "left" : "right");
     punchTimer = gameSetTimeout(() => {
         if (generation !== punchGeneration || matchState.finished) return;
-        if (button !== 2) clearMotionVisual();
         punchPhase = "contact";
         showPlayerImage(punchImages[button]);
-        if (button !== 2) {
-            applyPunchTransform(player, motion.punchVisual, 1, false);
-            playerVisual.punchElement = player;
-        }
         receiveCpuPunchHit(generation, attackDirection);
         if (generation !== punchGeneration || matchState.finished) return;
         punchTimer = gameSetTimeout(() => {
@@ -2852,7 +2962,6 @@ function startPunch(button) {
             player.style.transform = "";
             player.style.transformOrigin = "";
             showPlayerImage(normalImage);
-            if (button !== 2) animateMotionVisual(motion, true, generation);
             punchTimer = gameSetTimeout(() => {
                 if (generation !== punchGeneration || matchState.finished) return;
                 clearMotionVisual();
@@ -3219,6 +3328,9 @@ gameScreen.addEventListener("mousedown", (event) => {
         gameClearTimeout(rightPunchHoldTimer);
         rightPunchHoldTimer = null;
         clearPendingRoar();
+        cancelChordRoar("player", true);
+        pressedPunchButtons.clear();
+        queuedPlayerPunch = null;
     }
     if (pickupInProgress && event.button === 1) {
         event.preventDefault();

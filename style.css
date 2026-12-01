@@ -258,6 +258,7 @@ body {
 }
 
 .cpu-motion-ghost { z-index: 2; }
+.dodge-trail { position:absolute; z-index:3; max-width:none; pointer-events:none; }
 .right-punch-pose { transform-origin:32% 95%; }
 .right-punch-stand { inset:auto; width:130cqw; height:auto; left:-29.1667cqw; top:25cqh; transform-origin:50% 95%; }
 .right-punch-trail { filter:grayscale(1) sepia(.8) saturate(1.5) hue-rotate(155deg) brightness(1.15); }
@@ -432,6 +433,7 @@ body {
     pointer-events: none;
     animation: finish-pop 350ms ease-out both;
 }
+#finish-label img { display:block; width:60cqw; height:auto; }
 
 #result-label {
     position: absolute;
@@ -746,3 +748,71 @@ body {
 #pause-confirm { position:absolute; inset:0; display:grid; place-items:center; background:rgba(0,0,0,.65); color:#fff7e5; text-align:center; font:700 3.4cqh sans-serif; }
 #pause-confirm > div { padding:3cqh 4cqw; border:.2cqw solid #d5b669; border-radius:2cqh; background:#252421; }
 #pause-confirm button { margin:1cqh; padding:1cqh 2cqw; border:0; border-radius:1cqh; background:#eee4cd; color:#382c20; font:inherit; cursor:pointer; }
+
+/* Match results remain over the last frame of the battle. */
+#result-shade[hidden], #winner-marker[hidden], #result-actions[hidden] { display:none; }
+#result-shade { position:absolute; inset:0; z-index:20; pointer-events:none; }
+#game-screen[data-result-mode="cpu"][data-result-winner="cpu"] #result-shade { background:rgba(0,0,0,.4); backdrop-filter:saturate(.75); }
+#game-screen[data-result-winner="draw"] #result-shade { background:rgba(0,0,0,.2); }
+#game-screen[data-result-winner="player"] #player,
+#game-screen[data-result-winner="cpu"] #cpu { animation:result-glow-gold 900ms ease-out forwards; }
+#game-screen[data-result-mode="2p"][data-result-winner="player"] #cpu,
+#game-screen[data-result-mode="2p"][data-result-winner="cpu"] #player { filter:brightness(.65); }
+@keyframes result-glow-gold { 0% { filter:drop-shadow(0 0 2cqh #fff0a0) drop-shadow(0 0 4cqh #efaf24); } 100% { filter:drop-shadow(0 0 1.2cqh #ffc83d); } }
+.result-effect { display:none; position:absolute; z-index:21; top:20%; width:25%; height:48%; pointer-events:none; }
+.result-effect-player { left:18%; }
+.result-effect-cpu { left:58%; }
+#game-screen[data-result-winner="player"] .result-effect,
+#game-screen[data-result-winner="cpu"] .result-effect { display:block; }
+#game-screen[data-result-winner="player"] .result-effect-player::before,
+#game-screen[data-result-winner="cpu"] .result-effect-cpu::before {
+    content:"✦　✧"; position:absolute; inset:0; color:#ffe787; font:900 6cqh/1 sans-serif;
+    text-shadow:0 0 1cqh #ffb900, 13cqw 17cqh 0 #fff0a1, -3cqw 24cqh 0 #ffd651;
+    animation:result-sparkle 1.3s ease-in-out infinite alternate;
+}
+#game-screen[data-result-winner="player"] .result-effect-cpu::before,
+#game-screen[data-result-winner="cpu"] .result-effect-player::before {
+    content:""; position:absolute; top:0; left:20%; width:60%; height:22%; opacity:.65;
+    background:repeating-linear-gradient(90deg, transparent 0 10%, #39456a 11% 14%, transparent 15% 23%);
+    mask-image:linear-gradient(to bottom, #000, transparent);
+    animation:result-gloom 1.8s ease-in-out infinite alternate;
+}
+@keyframes result-sparkle { from { opacity:.45; transform:scale(.85); } to { opacity:1; transform:scale(1.05); } }
+@keyframes result-gloom { from { opacity:.35; transform:translateY(-1cqh); } to { opacity:.7; transform:translateY(1cqh); } }
+#result-label[data-result="win"], #result-label[data-result="lose"], #result-label[data-result="draw"] {
+    left:50%; top:50%; width:min(55cqw, 90%); transform:translate(-50%, -50%); animation:none;
+}
+#result-label[data-result="win"] #result-image, #result-label[data-result="lose"] #result-image,
+#result-label[data-result="draw"] #result-image { display:block; width:100%; height:auto; max-width:100%; max-height:22cqh; object-fit:contain; }
+#result-label[data-result="win"] #result-image { animation:result-win 350ms ease-out both; }
+#result-label[data-result="lose"] #result-image { animation:result-loss 500ms ease-out both; }
+#result-label[data-result="draw"] #result-image { animation:result-fade 350ms ease-out both; }
+@keyframes result-win { from { opacity:0; transform:scale(1.2); } to { opacity:1; transform:scale(1); } }
+@keyframes result-loss { from { opacity:0; transform:translateY(-15px); } to { opacity:1; transform:translateY(0); } }
+@keyframes result-fade { from { opacity:0; } to { opacity:1; } }
+#winner-marker { position:absolute; z-index:31; top:31%; padding:.4cqh 1cqw; border-radius:1cqh; color:white; font:900 3.5cqh/1 sans-serif; text-shadow:0 .2cqh .3cqh #333; pointer-events:none; }
+#game-screen[data-result-winner="player"] #winner-marker { left:30%; background:#e87932; }
+#game-screen[data-result-winner="cpu"] #winner-marker { left:59%; background:#408de1; }
+#result-actions { position:absolute; z-index:32; top:40%; left:50%; transform:translateX(-50%); display:flex; flex-direction:column; gap:1.5cqh; width:min(28cqw, 85%); animation:result-fade 350ms ease-out 500ms both; }
+#result-actions button { padding:1.2cqh 1cqw; border:.2cqh solid #e6ba73; border-radius:1.2cqh; background:#fff2d4; color:#57351e; font:700 2.8cqh/1.2 sans-serif; cursor:pointer; }
+#result-actions button:focus-visible { outline:.4cqh solid #e87932; outline-offset:.3cqh; }
+/* The 2P artwork contains an entire translucent result screen. Show only
+   its lettering and remove the uniform 40% alpha background at render time. */
+#game-screen[data-result-mode="2p"] #result-label[data-result="win"] {
+    top:50%; width:100%; height:24%; overflow:hidden;
+    animation:result-win-centered 350ms ease-out both;
+}
+@keyframes result-win-centered { from { opacity:0; transform:translate(-50%, -50%) scale(1.2); } to { opacity:1; transform:translate(-50%, -50%) scale(1); } }
+#game-screen[data-result-mode="2p"] #result-label[data-result="win"] #result-image {
+    position:absolute; left:50%; top:-34cqh; width:90cqw; height:auto;
+    max-width:none; max-height:none; transform:translateX(-50%);
+    clip-path:inset(37% 14% 35% 14%); filter:url(#result-logo-isolate); animation:none;
+}
+#game-screen[data-result-mode="2p"] #result-actions {
+    top:auto; bottom:3%; width:min(32cqw, 85%); gap:1cqh;
+}
+#game-screen[data-result-mode="2p"] #result-actions button { min-height:6cqh; }
+@media (prefers-reduced-motion: reduce) {
+    #result-label #result-image, #game-screen[data-result-mode="2p"] #result-label[data-result="win"], #result-actions, #game-screen[data-result-winner] #player, #game-screen[data-result-winner] #cpu { animation-duration:1ms !important; animation-delay:0ms !important; }
+    .result-effect::before { animation:none !important; }
+}
