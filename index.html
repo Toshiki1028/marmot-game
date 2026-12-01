@@ -66,8 +66,8 @@
         </div>
         <div id="finish-label" aria-live="assertive" hidden><img src="assets/logo/FINISH.png?v=20261201" alt="FINISH"></div>
         <div id="result-shade" aria-hidden="true" hidden></div>
-        <div class="result-effect result-effect-player" aria-hidden="true"></div>
-        <div class="result-effect result-effect-cpu" aria-hidden="true"></div>
+        <div class="result-effect result-effect-player" aria-hidden="true"><i class="result-sparkle"></i><i class="result-sparkle"></i><i class="result-sparkle"></i><i class="result-sparkle"></i></div>
+        <div class="result-effect result-effect-cpu" aria-hidden="true"><i class="result-sparkle"></i><i class="result-sparkle"></i><i class="result-sparkle"></i><i class="result-sparkle"></i></div>
         <div id="winner-marker" aria-hidden="true" hidden></div>
         <div id="outcome-scene" hidden aria-hidden="true">
             <div class="outcome-background"></div><div class="outcome-light"></div><div class="outcome-band"></div>
@@ -79,7 +79,22 @@
             <button id="result-rematch" type="button">もう一度あそぶ</button>
             <button id="result-title" type="button">タイトルへ</button>
         </div>
-        <div id="start-label" role="status" aria-live="assertive" hidden><img id="start-image" alt=""></div>
+        <div id="start-label" role="status" aria-live="assertive" hidden>
+            <div class="fight-effects" aria-hidden="true">
+                <div class="fight-flash"></div>
+                <svg class="fight-flames" viewBox="0 0 700 240" preserveAspectRatio="none" focusable="false">
+                    <defs><linearGradient id="fight-fire" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#d9250a"/><stop offset=".45" stop-color="#ff710b"/><stop offset="1" stop-color="#ffd956"/></linearGradient><linearGradient id="fight-core" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#ff7810"/><stop offset="1" stop-color="#fff48c"/></linearGradient></defs>
+                    <g class="flame flame-1"><path fill="url(#fight-fire)" d="M0 240 Q-8 170 32 121 Q24 169 54 170 Q80 143 73 82 Q120 143 104 187 Q139 164 132 126 Q171 190 145 240Z"/><path fill="url(#fight-core)" d="M20 240 Q13 200 48 166 Q45 207 71 204 Q97 192 100 159 Q128 208 115 240Z"/></g>
+                    <g class="flame flame-2"><path fill="url(#fight-fire)" d="M125 240 Q102 190 145 115 Q148 162 174 164 Q197 137 191 49 Q242 120 220 181 Q251 163 248 121 Q288 180 270 240Z"/><path fill="url(#fight-core)" d="M150 240 Q137 199 174 165 Q173 199 194 205 Q218 194 219 153 Q246 201 238 240Z"/></g>
+                    <g class="flame flame-3"><path fill="url(#fight-fire)" d="M250 240 Q225 188 274 100 Q275 155 301 158 Q331 120 315 15 Q370 88 357 161 Q392 136 382 70 Q433 154 401 240Z"/><path fill="url(#fight-core)" d="M279 240 Q260 199 302 154 Q296 193 321 199 Q349 184 346 134 Q385 197 369 240Z"/></g>
+                    <g class="flame flame-4"><path fill="url(#fight-fire)" d="M382 240 Q355 188 403 106 Q399 160 430 164 Q455 136 448 39 Q495 115 480 181 Q515 164 505 111 Q548 182 526 240Z"/><path fill="url(#fight-core)" d="M407 240 Q396 201 430 166 Q430 201 451 204 Q477 187 473 153 Q509 202 493 240Z"/></g>
+                    <g class="flame flame-5"><path fill="url(#fight-fire)" d="M510 240 Q487 193 537 119 Q529 165 561 170 Q582 142 578 78 Q621 146 603 184 Q639 165 631 127 Q673 186 656 240Z"/><path fill="url(#fight-core)" d="M535 240 Q523 202 559 170 Q556 203 581 205 Q602 195 603 159 Q631 205 621 240Z"/></g>
+                    <g class="flame flame-6"><path fill="url(#fight-fire)" d="M620 240 Q607 204 642 145 Q642 182 661 184 Q680 163 676 117 Q714 168 700 240Z"/></g>
+                </svg>
+                <div class="fight-sparks"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            </div>
+            <img id="start-image" alt="">
+        </div>
         <div id="title-screen" class="intro-screen">
             <img id="title-logo" src="assets/title/タイトル元画像.png" alt="" aria-hidden="true">
             <span id="title-message" hidden></span>
