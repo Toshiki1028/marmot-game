@@ -737,8 +737,7 @@ body {
     #title-screen.logo-ready #title-logo { animation:none; opacity:1; }
 }
 #rules-screen { background-image:var(--rule-background); }
-#rule-page-correction { position:absolute; left:47%; top:89.6%; width:6%; height:4.5%; display:grid; place-items:center; background:#fcf7ec; color:#765b46; font:900 4cqh/1 sans-serif; pointer-events:none; }
-#rule-page-correction[hidden] { display:none; }
+#rule-page-number { position:absolute; left:47%; top:89.6%; width:6%; height:4.5%; display:grid; place-items:center; background:#fcf7ec; color:#765b46; font:900 4cqh/1 sans-serif; pointer-events:none; }
 .rule-descriptions { position:absolute; inset:0; pointer-events:none; }
 .rule-descriptions p { position:absolute; top:68.2%; width:27%; height:14.5%; margin:0; padding:1% 0 0; box-sizing:border-box; background:#f2f7f2; color:#765b46; font:700 2.8cqh/1.52 sans-serif; text-align:center; white-space:pre-line; }
 .rule-descriptions p:nth-child(1) { left:7.2%; }

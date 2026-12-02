@@ -143,12 +143,14 @@ const sleepingImage = "assets/characters/player/sleep/Sleep_1P.png";
 const sleepingBubbleImage = "assets/characters/player/sleep/Sleep2_1P.png";
 const eatingImages = { standing: "assets/characters/player/eat/eat1_1P.png", sitting: "assets/characters/player/eat/eat2_1P.png" };
 const punchImages = {
-    0: "assets/characters/player/punch/Punch_Left_2 .png",
-    2: "assets/characters/player/punch/Punch_Right_2 .png",
+    0: "assets/characters/player/punch/Punch_Left_3.png",
+    2: "assets/characters/player/punch/Punch_Right_3.png",
 };
-const rightPunchReadyImage = "assets/characters/player/punch/Punch_Right_1 .png";
-const leftPunchReadyImage = "assets/characters/player/punch/Punch_Left_1 .png";
-const rightPunchPreloads = [normalImage, rightPunchReadyImage, punchImages[2], leftPunchReadyImage, punchImages[0]].map(src => {
+const playerPunchFrames = {
+    left: [1, 2, 3].map(n => `assets/characters/player/punch/Punch_Left_${n}.png`),
+    right: [1, 2, 3].map(n => `assets/characters/player/punch/Punch_Right_${n}.png`),
+};
+const rightPunchPreloads = [normalImage, ...playerPunchFrames.left, ...playerPunchFrames.right].map(src => {
     const image = new Image();
     image.src = src;
     image.decode?.().catch(() => {});
@@ -202,8 +204,8 @@ function makeMotionConfig(image, direction, windup, windupHold, contact, recover
 }
 const leftPunchMotion = makeMotionConfig("assets/characters/player/punch/Punch_Left_1P_afterimage.png", -1, punchTimings.left.windup, punchTimings.left.hold, punchTimings.left.contact, punchTimings.left.recovery);
 const dodgeImages = {
-    left: ["assets/characters/player/dodge/Dodge_Left_1.png", "assets/characters/player/dodge/Dodge_Left_2.png"],
-    right: ["assets/characters/player/dodge/Dodge_Right_1.png", "assets/characters/player/dodge/Dodge_Right_2.png"],
+    left: [1, 2, 3, 4].map(n => `assets/characters/player/dodge/Dodge_Left_${n}.png`),
+    right: [1, 2, 3, 4].map(n => `assets/characters/player/dodge/Dodge_Right_${n}.png`),
 };
 const dodgePreloads = Object.values(dodgeImages).flat().map(src => {
     const image = new Image();
@@ -619,7 +621,8 @@ function configureStage(index) {
     for (const action of ["punch", "dodge"]) for (const direction of ["left", "right"]) {
         const actionName = action === "punch" ? "Punch" : "Dodge";
         const sideName = direction === "left" ? "Left" : "Right";
-        cpuImages[action][direction] = Array.from({ length:4 }, (_, frame) => asset(action, `${actionName}_${sideName}_${suffix}_${frame + 1}.png`));
+        const frameCount = index === 0 && action === "punch" ? 3 : 4;
+        cpuImages[action][direction] = Array.from({ length:frameCount }, (_, frame) => asset(action, `${actionName}_${sideName}_${suffix}_${frame + 1}.png`));
     }
     preloadCpuActionFrames(cpuImages);
     gameScreen.style.backgroundImage = `url("assets/backgrounds/背景_${stage.background}.png")`;
@@ -1794,29 +1797,14 @@ function startDodge(direction) {
     const visualGeneration = ++dodgeVisualGeneration;
     const isVisualCurrent = () => generation === dodgeGeneration && visualGeneration === dodgeVisualGeneration && !matchState.finished;
     const totalVisualDuration = dodgeDurations.start + dodgeDurations.pose + dodgeDurations.recovery;
-    const firstPoseEnd = Math.round(totalVisualDuration / 6);
-    const returnPoseStart = Math.round(totalVisualDuration * 5 / 8);
-    const returnStandStart = Math.round(totalVisualDuration * 13 / 16);
     clearMotionVisual();
-    showDodgeFrame(dodgeImages[direction][0], 140, direction);
+    startPlayerDodgeVisual(direction, totalVisualDuration, isVisualCurrent);
     dodgeVisualTimer = gameSetTimeout(() => {
         if (!isVisualCurrent()) return;
-        showDodgeFrame(dodgeImages[direction][1], 140, direction);
-        dodgeVisualTimer = gameSetTimeout(() => {
-            if (!isVisualCurrent()) return;
-            showDodgeFrame(dodgeImages[direction][0], 140, direction);
-            dodgeVisualTimer = gameSetTimeout(() => {
-                if (!isVisualCurrent()) return;
-                showDodgeFrame(playerState.hasCarrot ? eatingImages.standing : normalImage, totalVisualDuration - returnStandStart, direction);
-                dodgeVisualTimer = gameSetTimeout(() => {
-                    if (!isVisualCurrent()) return;
-                    clearMotionVisual();
-                    dodgeVisualTimer = null;
-                    showCurrentState();
-                }, totalVisualDuration - returnStandStart);
-            }, returnStandStart - returnPoseStart);
-        }, returnPoseStart - firstPoseEnd);
-    }, firstPoseEnd);
+        clearMotionVisual();
+        dodgeVisualTimer = null;
+        showCurrentState();
+    }, totalVisualDuration);
     dodgeTimer = gameSetTimeout(() => {
         if (generation !== dodgeGeneration) return;
         dodgePhase = "pose";
@@ -2410,10 +2398,15 @@ function startCpuPunch(direction) {
     const timing = punchTimings[direction];
     cpu.src = cpuNormalImage;
     const contactEnd = timing.windup + timing.contact;
-    startCpuFrameSequence(cpuImages.punch[direction], generation, "punch", [
+    const punchFrames = cpuImages.punch[direction];
+    const sequence = punchFrames.length === 3 ? [
+        [timing.windup * .16, 0], [timing.windup * .52, 1], [timing.windup, 2],
+        [contactEnd, 2], [contactEnd + timing.recovery * .4, 1], [contactEnd + timing.recovery * .7, 0], [contactEnd + timing.recovery - 40, -1],
+    ] : [
         [timing.windup * .16, 0], [timing.windup * .40, 1], [timing.windup * .68, 2], [timing.windup, 3],
         [contactEnd, 2], [contactEnd + timing.recovery / 3, 1], [contactEnd + timing.recovery * 2 / 3, 0], [contactEnd + timing.recovery - 40, -1],
-    ]);
+    ];
+    startCpuFrameSequence(punchFrames, generation, "punch", sequence);
     gameSetTimeout(() => {
         if (generation !== cpuState.punchGeneration) return;
         resolveCpuPunchHit(generation, direction);
@@ -2618,7 +2611,7 @@ function clearMotionVisual(visual = playerVisual) {
 // foot lines. Those anchors let adjacent drawings travel along the same path.
 const cpuActionPreloads = new Map();
 // Fallback measurements also work before image decoding or when canvas access is unavailable.
-const cpuFrameAnchors = new Map(Object.entries({"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_1.png":{"y":91.11,"x":62.08},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_2.png":{"y":91.11,"x":65},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_3.png":{"y":91.11,"x":70.83},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_4.png":{"y":91.85,"x":74.58},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_1.png":{"y":92.59,"x":55.42},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_2.png":{"y":92.59,"x":51.88},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_3.png":{"y":91.85,"x":46.25},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_4.png":{"y":93.33,"x":43.75},"assets/characters/cpu/1_Normal/eat/Eat_1.png":{"y":94.07,"x":57.92},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_1.png":{"y":91.11,"x":61.04},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_2.png":{"y":91.11,"x":64.17},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_3.png":{"y":91.11,"x":65.42},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_4.png":{"y":91.85,"x":68.54},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_1.png":{"y":91.85,"x":56.04},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_2.png":{"y":91.85,"x":51.04},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_3.png":{"y":92.59,"x":47.29},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_4.png":{"y":92.59,"x":43.33},"assets/characters/cpu/1_Normal/sleep/Sleep1_enemy.png":{"y":96.3,"x":55.62},"assets/characters/cpu/1_Normal/stand/Stand_enemy.png":{"y":91.11,"x":58.54},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_1.png":{"y":91.85,"x":59.38},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_2.png":{"y":91.85,"x":62.5},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_3.png":{"y":92.59,"x":65.42},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_4.png":{"y":89.63,"x":69.38},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_1.png":{"y":91.85,"x":56.04},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_2.png":{"y":92.59,"x":53.54},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_3.png":{"y":91.85,"x":51.25},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_4.png":{"y":86.67,"x":47.08},"assets/characters/cpu/2_Army/eat/Eat_1_enemy2.png":{"y":99.26,"x":57.5},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_1.png":{"y":92.59,"x":55.42},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_2.png":{"y":94.07,"x":49.38},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_3.png":{"y":94.81,"x":46.04},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_4.png":{"y":97.78,"x":43.96},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_1.png":{"y":92.59,"x":61.04},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_2.png":{"y":94.07,"x":62.5},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_3.png":{"y":94.07,"x":65},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_4.png":{"y":98.52,"x":66.88},"assets/characters/cpu/2_Army/sleep/Sleep_enemy2.png":{"y":97.78,"x":55.62},"assets/characters/cpu/2_Army/stand/Stand_enemy2.png":{"y":91.11,"x":59.58},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_1.png":{"y":95.56,"x":60.42},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_2.png":{"y":97.04,"x":61.25},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_3.png":{"y":97.78,"x":66.25},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_4.png":{"y":98.52,"x":71.04},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_1.png":{"y":96.3,"x":57.5},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_2.png":{"y":96.3,"x":55},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_3.png":{"y":97.04,"x":49.58},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_4.png":{"y":99.26,"x":42.5},"assets/characters/cpu/3_Champion/eat/Eat_1_enemy3.png":{"y":99.26,"x":60.42},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_1.png":{"y":91.85,"x":64.58},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_2.png":{"y":91.85,"x":67.08},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_3.png":{"y":92.59,"x":70.21},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_4.png":{"y":96.3,"x":70.62},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_1.png":{"y":91.85,"x":58.13},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_2.png":{"y":91.85,"x":53.33},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_3.png":{"y":91.85,"x":50},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_4.png":{"y":95.56,"x":48.75},"assets/characters/cpu/3_Champion/sleep/Sleep_enemy3.png":{"y":97.78,"x":61.46},"assets/characters/cpu/3_Champion/stand/Stand_enemy3.png":{"y":90.37,"x":60.42}}));
+const cpuFrameAnchors = new Map(Object.entries({"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_1.png":{"y":91.11,"x":62.08},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_2.png":{"y":91.11,"x":65},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_3.png":{"y":91.11,"x":70.83},"assets/characters/cpu/1_Normal/dodge/Dodge_Left_enemy_4.png":{"y":91.85,"x":74.58},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_1.png":{"y":92.59,"x":55.42},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_2.png":{"y":92.59,"x":51.88},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_3.png":{"y":91.85,"x":46.25},"assets/characters/cpu/1_Normal/dodge/Dodge_Right_enemy_4.png":{"y":93.33,"x":43.75},"assets/characters/cpu/1_Normal/eat/Eat_1.png":{"y":94.07,"x":57.92},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_1.png":{"y":91.11,"x":61.04},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_2.png":{"y":91.11,"x":65.42},"assets/characters/cpu/1_Normal/punch/Punch_Left_enemy_3.png":{"y":91.85,"x":68.54},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_1.png":{"y":91.85,"x":56.04},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_2.png":{"y":92.59,"x":47.29},"assets/characters/cpu/1_Normal/punch/Punch_Right_enemy_3.png":{"y":92.59,"x":43.33},"assets/characters/cpu/1_Normal/sleep/Sleep1_enemy.png":{"y":96.3,"x":55.62},"assets/characters/cpu/1_Normal/stand/Stand_enemy.png":{"y":91.11,"x":58.54},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_1.png":{"y":91.85,"x":59.38},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_2.png":{"y":91.85,"x":62.5},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_3.png":{"y":92.59,"x":65.42},"assets/characters/cpu/2_Army/dodge/Dodge_Left_enemy2_4.png":{"y":89.63,"x":69.38},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_1.png":{"y":91.85,"x":56.04},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_2.png":{"y":92.59,"x":53.54},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_3.png":{"y":91.85,"x":51.25},"assets/characters/cpu/2_Army/dodge/Dodge_Right_enemy2_4.png":{"y":86.67,"x":47.08},"assets/characters/cpu/2_Army/eat/Eat_1_enemy2.png":{"y":99.26,"x":57.5},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_1.png":{"y":92.59,"x":55.42},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_2.png":{"y":94.07,"x":49.38},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_3.png":{"y":94.81,"x":46.04},"assets/characters/cpu/2_Army/punch/Punch_Left_enemy2_4.png":{"y":97.78,"x":43.96},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_1.png":{"y":92.59,"x":61.04},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_2.png":{"y":94.07,"x":62.5},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_3.png":{"y":94.07,"x":65},"assets/characters/cpu/2_Army/punch/Punch_Right_enemy2_4.png":{"y":98.52,"x":66.88},"assets/characters/cpu/2_Army/sleep/Sleep_enemy2.png":{"y":97.78,"x":55.62},"assets/characters/cpu/2_Army/stand/Stand_enemy2.png":{"y":91.11,"x":59.58},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_1.png":{"y":95.56,"x":60.42},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_2.png":{"y":97.04,"x":61.25},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_3.png":{"y":97.78,"x":66.25},"assets/characters/cpu/3_Champion/dodge/Dodge_Left_enemy3_4.png":{"y":98.52,"x":71.04},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_1.png":{"y":96.3,"x":57.5},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_2.png":{"y":96.3,"x":55},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_3.png":{"y":97.04,"x":49.58},"assets/characters/cpu/3_Champion/dodge/Dodge_Right_enemy3_4.png":{"y":99.26,"x":42.5},"assets/characters/cpu/3_Champion/eat/Eat_1_enemy3.png":{"y":99.26,"x":60.42},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_1.png":{"y":91.85,"x":64.58},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_2.png":{"y":91.85,"x":67.08},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_3.png":{"y":92.59,"x":70.21},"assets/characters/cpu/3_Champion/punch/Punch_Left_enemy3_4.png":{"y":96.3,"x":70.62},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_1.png":{"y":91.85,"x":58.13},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_2.png":{"y":91.85,"x":53.33},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_3.png":{"y":91.85,"x":50},"assets/characters/cpu/3_Champion/punch/Punch_Right_enemy3_4.png":{"y":95.56,"x":48.75},"assets/characters/cpu/3_Champion/sleep/Sleep_enemy3.png":{"y":97.78,"x":61.46},"assets/characters/cpu/3_Champion/stand/Stand_enemy3.png":{"y":90.37,"x":60.42}}));
 function preloadCpuActionFrames(images) {
     cpuActionPreloads.clear();
     const sources = [cpuNormalImage, images.eat.standing, images.sleep];
@@ -2724,6 +2717,102 @@ function startCpuFrameSequence(frames, actionGeneration, action, sequence) {
     }
     draw(started);
 }
+// Head anchors are measured in game-screen units from the unmodified PNGs.
+// The left-punch reference uses the original frame positions: 1 in front of
+// 2, with 3 behind both; the motion travels from 1 to 2 to 3, not a line.
+const playerMotionAnchors = new Map([
+    [normalImage, [37.53, 27.41]],
+    ...dodgeImages.left.map((src, i) => [src, [[37.29,27.41],[33.75,25.19],[23.75,24.44],[18.33,24.44]][i]]),
+    ...dodgeImages.right.map((src, i) => [src, [[38.96,25.19],[43.96,28.15],[54.37,25.93],[61.67,25.19]][i]]),
+    ...playerPunchFrames.left.map((src, i) => [src, [[28.54,28.89],[19.79,22.96],[31.67,15.56]][i]]),
+    ...playerPunchFrames.right.map((src, i) => [src, [[30.42,29.63],[41.67,21.48],[52.08,13.33]][i]]),
+]);
+function playerFrameBlend(points, elapsed) {
+    let next = 1;
+    while (next < points.length - 1 && elapsed >= points[next].time) next++;
+    const from = points[next - 1], to = points[next];
+    const t = Math.max(0, Math.min(1, (elapsed - from.time) / Math.max(1, to.time - from.time)));
+    const mix = t * t * (3 - 2 * t);
+    const a = playerMotionAnchors.get(from.src) || playerMotionAnchors.get(normalImage);
+    const b = playerMotionAnchors.get(to.src) || playerMotionAnchors.get(normalImage);
+    return { from, to, mix, x:a[0] + (b[0] - a[0]) * mix, y:a[1] + (b[1] - a[1]) * mix };
+}
+function renderPlayerPose(image, point, x, y, opacity, side) {
+    if (image.getAttribute("src") !== point.src) image.src = point.src;
+    image.classList.toggle("right-punch-stand", point.src === normalImage);
+    const anchor = playerMotionAnchors.get(point.src) || playerMotionAnchors.get(normalImage);
+    image.style.transform = `translate(${(x - anchor[0]).toFixed(3)}cqw, ${(y - anchor[1]).toFixed(3)}cqh)`;
+    image.style.opacity = String(opacity);
+    image.style.zIndex = side === "left" && point.order ? String(7 - point.order) : "4";
+}
+function renderPlayerPosePair(poses, state, side) {
+    const fromZ = side === "left" && state.from.order ? 7 - state.from.order : 4;
+    const toZ = side === "left" && state.to.order ? 7 - state.to.order : 4;
+    // Keep the lower layer opaque so the character does not become translucent
+    // while the upper layer fades across the reference's depth ordering.
+    const fromOpacity = fromZ > toZ ? 1 - state.mix : 1;
+    const toOpacity = fromZ > toZ ? 1 : state.mix;
+    renderPlayerPose(poses[0], state.from, state.x, state.y, fromOpacity, side);
+    renderPlayerPose(poses[1], state.to, state.x, state.y, toOpacity, side);
+}
+function startPlayerDodgeVisual(direction, duration, isCurrent) {
+    const frames = dodgeImages[direction];
+    const idle = playerState.hasCarrot ? eatingImages.standing : normalImage;
+    const points = [
+        { time:0, src:idle }, { time:duration*.1, src:frames[0] }, { time:duration*.2, src:frames[1] },
+        { time:duration*.3, src:frames[2] }, { time:duration*.42, src:frames[3] },
+        { time:duration*.62, src:frames[2] }, { time:duration*.74, src:frames[1] },
+        { time:duration*.84, src:frames[0] }, { time:duration*.94, src:idle },
+    ];
+    const visualGeneration = playerVisual.generation;
+    const poses = [0, 1].map(() => {
+        const image = document.createElement("img");
+        image.className = "motion-ghost"; image.alt = ""; image.setAttribute("aria-hidden", "true");
+        gameScreen.appendChild(image); playerVisual.layers.push(image); return image;
+    });
+    gameScreen.classList.add(playerVisual.className);
+    const trails = [];
+    let lastFrame = idle;
+    const trailTimes = [0, Math.round(duration / 6), Math.round(duration * 5 / 8), Math.round(duration * 13 / 16)];
+    let nextTrail = 0;
+    const started = gameNow();
+    function draw(now) {
+        if (visualGeneration !== playerVisual.generation || !isCurrent()) return;
+        const elapsed = Math.min(duration, now - started);
+        const state = playerFrameBlend(points, elapsed);
+        renderPlayerPosePair(poses, state);
+        const leader = state.mix < .5 ? poses[0] : poses[1];
+        const active = leader.getAttribute("src");
+        if (nextTrail < trailTimes.length && elapsed >= trailTimes[nextTrail]) {
+            const lifetime = nextTrail === trailTimes.length - 1 ? duration - trailTimes[nextTrail] : 140;
+            for (const [index, opacity] of [0.35, 0.20, 0.10].entries()) {
+                const previous = leader.cloneNode(false);
+                previous.classList.add("dodge-trail");
+                previous.style.zIndex = "3";
+                previous.style.translate = `${(direction === "left" ? 1 : -1) * index * .8}cqw`;
+                previous.style.opacity = String(opacity);
+                gameScreen.insertBefore(previous, poses[0]); playerVisual.layers.push(previous);
+                trails.push({ image:previous, started:now, opacity, lifetime });
+            }
+            nextTrail++;
+        }
+        if (active !== lastFrame) {
+            lastFrame = active;
+            showPlayerImage(active);
+        }
+        for (const trail of [...trails]) {
+            const age = (now - trail.started) / trail.lifetime;
+            if (age >= 1) {
+                trail.image.remove(); trails.splice(trails.indexOf(trail), 1);
+                const index = playerVisual.layers.indexOf(trail.image);
+                if (index !== -1) playerVisual.layers.splice(index, 1);
+            } else trail.image.style.opacity = String(trail.opacity * (1 - age));
+        }
+        playerVisual.frame = elapsed < duration ? gameRequestAnimationFrame(draw) : null;
+    }
+    draw(started);
+}
+
 // 直前の姿勢をパンチと同じ画像レイヤーとして残し、ゲーム時間で減衰させる。
 function showDodgeFrame(src, trailDuration = 140, direction = "left") {
     const style = getComputedStyle(player);
@@ -2801,14 +2890,31 @@ function rightPunchPose(elapsed, side = "right") {
 function drawRightPunchTrail(visual, elapsed, showTrail = true, side = "right") {
     const trail = visual.rightTrail;
     if (!trail) return;
-    const leader = trail.leader;
     const state = rightPunchPose(elapsed, side);
-    const src = state.pose === "stand" ? normalImage : state.pose === "ready"
-        ? (side === "left" ? leftPunchReadyImage : rightPunchReadyImage)
-        : punchImages[side === "left" ? 0 : 2];
-    if (leader.getAttribute("src") !== src) leader.src = src;
-    leader.classList.toggle("right-punch-stand", state.pose === "stand");
-    leader.style.transform = `translate(${state.x.toFixed(3)}cqw, ${state.y.toFixed(3)}cqh) rotate(${state.angle.toFixed(3)}deg) scale(${state.scale.toFixed(4)})`;
+    if (!trail.poses) {
+        const second = document.createElement("img");
+        second.className = "motion-ghost right-punch-pose";
+        second.alt = ""; second.setAttribute("aria-hidden", "true");
+        trail.container.insertBefore(second, trail.leader.nextSibling);
+        visual.layers.push(second);
+        trail.poses = [trail.leader, second];
+    }
+    const frames = playerPunchFrames[side];
+    const contactEnd = rightPunchMotion.windup + rightPunchMotion.contact;
+    const recovery = rightPunchMotion.recovery;
+    const points = [
+        { time:0, src:normalImage }, { time:105, src:frames[0], order:1 },
+        { time:400, src:frames[1], order:2 }, { time:rightPunchMotion.windup, src:frames[2], order:3 },
+        { time:contactEnd, src:frames[2], order:3 },
+        { time:contactEnd + recovery * .34, src:frames[1], order:2 },
+        { time:contactEnd + recovery * .72, src:frames[0], order:1 },
+        { time:contactEnd + recovery, src:normalImage },
+    ];
+    const frame = playerFrameBlend(points, elapsed);
+    renderPlayerPosePair(trail.poses, frame, side);
+    const leader = frame.mix < .5 ? trail.poses[0] : trail.poses[1];
+    const activePoint = frame.mix < .5 ? frame.from : frame.to;
+    state.pose = activePoint.src === normalImage ? "stand" : activePoint.order === 3 ? "punch" : "ready";
     if (state.phase === "return" && state.pose === "stand") {
         for (const sample of trail.samples) {
             sample.image.remove();
@@ -2836,8 +2942,8 @@ function drawRightPunchTrail(visual, elapsed, showTrail = true, side = "right") 
         // 本体は動かさず、残像の横方向だけ反対の軌道へ配置する。
         // 寿命の中ほどまでの移動量を使い、生成後の位置は固定する。
         const futureDepth = rightPunchPose(elapsed + lifetime / 2, side).depth;
-        const horizontalShift = (side === "right" ? 1 : -1) * 4.4 * (futureDepth - state.depth);
-        image.style.transform = `translate(${(state.x + horizontalShift).toFixed(3)}cqw, ${state.y.toFixed(3)}cqh) rotate(${state.angle.toFixed(3)}deg) scale(${state.scale.toFixed(4)})`;
+        const horizontalShift = side === "right" ? 4.4 * (futureDepth - state.depth) : 0;
+        image.style.transform = `${leader.style.transform} translateX(${horizontalShift.toFixed(3)}cqw)`;
         // 打ち出しの輪郭は従来どおり背後にも残し、薄い前面だけで奥行きを加える。
         let backImage = null;
         const backOpacity = side === "left" && state.pose === "ready" ? 0.12 : 0.55;
@@ -3592,7 +3698,7 @@ function showRule(page) {
     rulePage = page; titleScreen.hidden = true; twoPlayerHelp.hidden = true; rulesScreen.hidden = false;
     rulesScreen.querySelectorAll('.rule-descriptions p').forEach((item, index) => { item.textContent = ruleDescriptions[page - 1][index]; });
     rulesScreen.style.setProperty('--rule-background', 'url("assets/title/Rule' + page + '.png")');
-    document.getElementById('rule-page-correction').hidden = page !== 3;
+    document.getElementById('rule-page-number').textContent = `${page}/3`;
     document.getElementById('rule-next').setAttribute('aria-label', page === 3 ? '操作を選ぶ' : 'つぎへ');
 }
 function renderControlPicker() {
