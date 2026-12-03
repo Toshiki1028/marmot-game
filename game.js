@@ -171,6 +171,7 @@ const playerSittingEatingFrames = [1, 2, 3, 4, 5, 6].map(n => `assets/characters
 const eatingImages = { standing: playerEatingFrames[0], sitting: playerSittingEatingFrames[0] };
 const playerEatingPreloads = [...playerEatingFrames, ...playerSittingEatingFrames].map(src => { const image = new Image(); image.src = src; image.decode?.().catch(() => {}); return image; });
 const playerEatingCycle = [0, 1, 2, 3, 4, 5, 4, 3, 2, 1].map((frame, i) => ({ frame, duration: [190, 140, 150, 140, 130, 170, 130, 140, 150, 140][i] }));
+const sittingEatingAnimationSpeed = 2;
 // CPU has five frames to the player's six; shorten each frame so its eating
 // motion has a comparable visual tempo without changing eating progress.
 const cpuEatingCycle = [0, 1, 2, 3, 4, 3, 2, 1].map((frame, i) => ({ frame, duration: [150, 115, 120, 115, 130, 115, 120, 115][i] }));
@@ -255,9 +256,15 @@ const roarImage = "assets/characters/player/roar/Roar_1P.png";
 const sitAfterimage1 = normalImage;
 const sitAfterimage2 = sittingImage;
 const sittingMotion = { duration: 300, rotation: 5, scaleY: 0.9, moveDown: 0.5, originX: 37, originY: 100 };
+const idleBreathingSettings = {
+    standing: { period: 1800, scaleX: .005, scaleY: .01 },
+    sitting: { period: 2500, scaleX: .005, scaleY: .015 },
+    sleeping: { period: 3000, scaleX: .01, scaleY: .02 },
+    cpuPhaseOffset: .3,
+};
 const sleepingMotion = {
     duration: 300, rotation: 4, scaleY: 0.95, moveDown: 0.5, originX: 37, originY: 100,
-    breathPeriod: 2500, breathRotation: 0.5, breathMoveY: 1, breathScaleY: 0.01,
+    breathPeriod: idleBreathingSettings.sleeping.period, breathRotation: 0.5, breathMoveY: 1, breathScaleY: idleBreathingSettings.sleeping.scaleY,
     bubbleScaleMin: 0.6, bubbleScaleMax: 1, bubbleOriginX: 36.4, bubbleOriginY: 48,
     bubbleClip: "ellipse(6.9% 12.2% at 42.6% 39.5%)",
 };
@@ -276,6 +283,9 @@ const dodgeDurations = { start: dodgeTiming.windup, pose: dodgeTiming.contact, r
 const roarInputWindow = 180;
 const standUpDuration = 250;
 const pickupDuration = 450;
+// Check eligible pickups twice as often; the actual pickup animation is unchanged.
+const playerPickupCheckInterval = 50;
+const cpuPickupCheckInterval = 25;
 const firstHitDisplayDuration = 800;
 const openingHitWindow = 16;
 // 攻撃方向と必要な回避方向の対応。CPUの攻撃判定を実装するときに利用する。
@@ -293,10 +303,16 @@ const roarCounterLockDuration = 2000;
 const eatingPercentPerSecond = 3.75;
 const maxStamina = 10;
 const punchStaminaCost = 1;
-const dodgeStaminaCost = 1;
-const dodgeSuccessRecovery = 2;
-const hitStaminaCost = 1;
-const dodgeRoarGain = 5;
+const dodgeFailureStaminaCost = 1;
+const dodgeFailureLockDuration = 200;
+const hitStaminaCost = 2;
+const roarInitialGauge = 30;
+const roarMaxGauge = 100;
+const roarSittingRecoveryPerSecond = 20;
+const roarSittingEatingRecoveryMultiplier = .5;
+const roarPunchHitGain = 2;
+const roarPunchMissGain = .5;
+const dodgeRoarGain = 1;
 const punchInvulnerabilityDuration = 1500;
 const carrotRepickupDelay = 1500;
 const dropOwnerRepickupDelay = 3000;
@@ -305,7 +321,7 @@ const naturalRecoveryInterval = 2000;
 const sleepRecoveryInterval = 1000;
 const sleepRecoveryAmount = 2;
 const fatigueDuration = 4000;
-const fatigueRecoveryStamina = 3;
+const fatigueRecoveryStamina = maxStamina;
 // CPU難易度の暫定値。C / A / B はそれぞれSTAGE 1 / 2 / 3。
 const cpuProfiles = {
  C: {
@@ -428,6 +444,7 @@ let punchTimer = null;
 let punchGeneration = 0;
 const playerVisual = { frame: null, generation: 0, layers: [], className: "has-motion-ghosts" };
 const cpuVisual = { frame: null, generation: 0, layers: [], className: "has-cpu-motion-ghosts" };
+const idleBreathing = { frame: null, player: null, cpu: null };
 const pressedPunchButtons = new Set();
 let queuedPlayerPunch = null;
 let queuedSecondPlayerPunch = null;
@@ -439,7 +456,8 @@ let dodgeStartedAt = 0;
 let dodgeTimer = null;
 let dodgeGeneration = 0;
 let dodgeRecovered = false;
-let dodgeCausedFatigue = false;
+let dodgePenaltyApplied = false;
+const dodgeFailureLockedUntil = { player: 0, cpu: 0 };
 let dodgeVisualTimer = null;
 let dodgeVisualGeneration = 0;
 let standingUp = false;
@@ -460,7 +478,7 @@ let playerRoarStunned = false;
 let playerCounterStunned = false;
 let pendingRoar = null;
 let pendingRoarTimer = null;
-let roarGauge = 50;
+let roarGauge = roarInitialGauge;
 let stamina = maxStamina;
 let fatigued = false;
 let fatigueTimer = null;
@@ -499,13 +517,13 @@ const playerState = {
 const cpuState = {
     mode: "normal",
     stamina: maxStamina,
-    roarGauge: 50,
+    roarGauge: roarInitialGauge,
     punchInvulnerableUntil: 0,
     dodgeDirection: null,
     dodgeStartedAt: 0,
     dodgeGeneration: 0,
     dodgeRecovered: false,
-    dodgeCausedFatigue: false,
+    dodgePenaltyApplied: false,
     lastResolvedPunch: -1,
     lastResolvedAttack: -1,
     punchGeneration: 0,
@@ -731,6 +749,7 @@ function configureStage(index) {
 }
 
 function showTitle(message) {
+    gameScreen.classList.remove("is-battle-active");
     flushBattleStatistics();
     if (debugActive) {
         debugActive = false;
@@ -764,7 +783,73 @@ function showTitle(message) {
     titleScreen.hidden = false;
 }
 
+const clearCelebrationSettings = { count: 120, duration: 3500, launchSpeed: 1 };
+let clearCelebration = null;
+function stopClearCelebration() {
+    if (!clearCelebration) return;
+    gameCancelAnimationFrame(clearCelebration.frame);
+    clearCelebration.canvas.remove();
+    clearCelebration = null;
+}
+function startClearCelebration() {
+    stopClearCelebration();
+    resultLabel.dataset.result = "congratulation";
+    resultImage.alt = "";
+    // Future clear fanfare can start here, in the same call as the visual effects.
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const canvas = document.createElement("canvas");
+    canvas.className = "clear-confetti";
+    canvas.setAttribute("aria-hidden", "true");
+    gameScreen.appendChild(canvas);
+    const context = canvas.getContext("2d");
+    if (!context) { canvas.remove(); return; }
+    const colors = ["#ffcf4a", "#df3438", "#4385db", "#55ae5a", "#f179ac"];
+    const random = (min, max) => min + Math.random() * (max - min);
+    const pieces = Array.from({ length: clearCelebrationSettings.count }, (_, i) => {
+        const side = i % 2 ? 1 : -1;
+        const size = random(.005, .011);
+        return { x:side < 0 ? random(.015, .08) : random(.92, .985), y:random(.91, 1.03),
+            vx:-side * random(.19, .48) * clearCelebrationSettings.launchSpeed,
+            vy:-random(1.25, 2.05) * clearCelebrationSettings.launchSpeed, gravity:random(.9, 1.35),
+            size, height:size * (Math.random() < .5 ? 1 : random(1.4, 2.5)),
+            angle:random(0, Math.PI * 2), spin:random(4, 12) * (Math.random() < .5 ? -1 : 1),
+            sway:random(.006, .025), frequency:random(3, 7), phase:random(0, Math.PI * 2),
+            color:colors[i % colors.length] };
+    });
+    const started = gameNow();
+    // The existing result transition may end the effect before its configured duration.
+    const visibleDuration = Math.min(clearCelebrationSettings.duration, resultDisplayDuration);
+    const effect = clearCelebration = { canvas, frame:null };
+    function draw(now) {
+        if (clearCelebration !== effect) return;
+        const elapsed = Math.max(0, now - started);
+        if (elapsed >= visibleDuration) { stopClearCelebration(); return; }
+        const width = gameScreen.clientWidth, height = gameScreen.clientHeight;
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const pixelWidth = Math.max(1, Math.round(width * ratio)), pixelHeight = Math.max(1, Math.round(height * ratio));
+        if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) { canvas.width = pixelWidth; canvas.height = pixelHeight; }
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
+        context.clearRect(0, 0, width, height);
+        const t = elapsed / 1000;
+        context.globalAlpha = Math.min(1, (visibleDuration - elapsed) / 350);
+        for (const p of pieces) {
+            const x = (p.x + p.vx * t + p.sway * Math.sin(p.frequency * t + p.phase)) * width;
+            const y = (p.y + p.vy * t + .5 * p.gravity * t * t) * height;
+            context.save();
+            context.translate(x, y);
+            context.rotate(p.angle + p.spin * t);
+            context.scale(Math.max(.12, Math.abs(Math.cos(p.phase + t * p.frequency))), 1);
+            context.fillStyle = p.color;
+            context.fillRect(-p.size * width / 2, -p.height * width / 2, p.size * width, p.height * width);
+            context.restore();
+        }
+        effect.frame = gameRequestAnimationFrame(draw);
+    }
+    effect.frame = gameRequestAnimationFrame(draw);
+}
+
 function clearResultPresentation() {
+    stopClearCelebration();
     resultShade.hidden = true;
     resultActions.hidden = true;
     delete gameScreen.dataset.resultMode;
@@ -959,6 +1044,12 @@ function recordOpeningHit(attacker) {
         openingState.pendingHits.clear();
         if (!winner) return; // 同じ判定窓で双方が命中した場合は次のHITを待つ。
         openingState.claimant = winner;
+        setCarrotHolder(winner, { openingAward: true });
+        if (carrotState.holder !== winner) { releaseOpeningClaim(winner); return; }
+        if (winner === "player") {
+            countStatistic("carrot", "attempts");
+            countStatistic("carrot", "successes");
+        }
         firstHitLabel.hidden = false;
         gameClearTimeout(openingState.feedbackTimer);
         openingState.feedbackTimer = gameSetTimeout(() => {
@@ -1002,6 +1093,8 @@ function tickMatchClock() {
 }
 
 function stopBattleActions() {
+    stopIdleBreathing();
+    dodgeFailureLockedUntil.player = dodgeFailureLockedUntil.cpu = 0;
     clearPendingClashHit();
     activePunches.player = activePunches.cpu = null;
     gameClearTimeout(struggleCooldownTimer);
@@ -1100,6 +1193,7 @@ function stopBattleActions() {
 
 function finishMatch(winner, reason) {
     if (matchState.finished) return false;
+    gameScreen.classList.remove("is-battle-active");
     flushBattleStatistics();
     if (gameMode === "cpu" && recordStageStartedAt !== null) {
         recordStageTimes[stageIndex] = (recordStageTimes[stageIndex] || 0) + gameNow() - recordStageStartedAt;
@@ -1185,14 +1279,9 @@ function finishMatch(winner, reason) {
             pendingResultAdvance = () => {
                 if (generation !== matchState.generation) return;
                 if (!allCleared) { transitionScreen(advanceResult); return; }
-                transitionScreen(() => {
-                    if (generation !== matchState.generation) return;
-                    clearResultPresentation();
-                    resultLabel.dataset.result = "congratulation";
-                    resultImage.src = logoUrl("Congratulation!!.png");
-                    resultImage.alt = "Congratulation!!";
-                    matchState.resultTimer = gameSetTimeout(() => transitionScreen(advanceResult), resultDisplayDuration);
-                });
+                clearResultPresentation();
+                startClearCelebration();
+                matchState.resultTimer = gameSetTimeout(() => transitionScreen(advanceResult), resultDisplayDuration);
             };
         }
     }, finishDisplayDuration);
@@ -1200,6 +1289,7 @@ function finishMatch(winner, reason) {
 }
 
 function startStage(index) {
+    gameScreen.classList.remove("is-battle-active");
     clearResultPresentation();
     window.debugStopRightPunchPreview();
     pendingResultAdvance = null;
@@ -1268,8 +1358,8 @@ function startStage(index) {
     cpuState.lastStaminaUpdate = lastEatingUpdate;
     setStamina(maxStamina);
     setCpuStamina(maxStamina);
-    setRoarGauge(50);
-    setCpuRoarGauge(50);
+    setRoarGauge(roarInitialGauge);
+    setCpuRoarGauge(roarInitialGauge);
     updateCarrotGauge();
     updateCarrotDisplay();
     showCurrentState();
@@ -1312,6 +1402,8 @@ function startStage(index) {
                     cpuState.nextRoarDecisionAt = now + 500;
                     cpuState.nextPickupAt = now + cpuPickupDelay();
                     matchState.finished = false;
+                    gameScreen.classList.add("is-battle-active");
+                    startIdleBreathing();
                     if (gameMode === "cpu") {
                         recordStageStartedAt = now;
                         if (recordRunPending) { statistics.plays++; saveStatistics(); recordRunPending = false; }
@@ -1346,13 +1438,12 @@ function receiveCpuPunchHit(punchId, attackDirection) {
     if (registerCpuDodge(attackDirection)) {
         recoverCpuDodge();
         playDodgeSuccessSound();
-        setCpuRoarGauge(cpuState.roarGauge + dodgeRoarGain);
         return false;
     }
     updateEatingProgress();
     if (matchState.finished) return false;
+    if (cpuState.mode === "dodging") applyDodgeFailure("cpu");
     stopCpuPose();
-    cpuState.dodgeCausedFatigue = false;
     queuedSecondPlayerPunch = null;
     matchScore.punchesLanded += 1;
     countStatistic("punch", "successes");
@@ -1450,11 +1541,22 @@ function resolvePunchContact(side, punch) {
             }, contactAt - gameNow()) };
             return;
         }
+        awardPunchRoar("player", playerPunch, false);
+        awardPunchRoar("cpu", cpuPunch, false);
         startStruggle();
         return;
     }
-    if (side === "player") receiveCpuPunchHit(punch.generation, punch.direction);
-    else resolveCpuPunchHit(punch.generation, punch.direction);
+    const hit = side === "player" ? receiveCpuPunchHit(punch.generation, punch.direction) :
+        resolveCpuPunchHit(punch.generation, punch.direction);
+    awardPunchRoar(side, punch, hit);
+}
+
+function awardPunchRoar(side, punch, hit) {
+    if (!punch || punch.roarAwarded) return;
+    punch.roarAwarded = true;
+    const amount = hit ? roarPunchHitGain : roarPunchMissGain;
+    if (side === "player") setRoarGauge(roarGauge + amount);
+    else setCpuRoarGauge(cpuState.roarGauge + amount);
 }
 
 function addCarrotEaten(eater, amount) {
@@ -1563,7 +1665,9 @@ function updateStaminaRecovery() {
     if (matchState.finished || struggleState.active) return;
     if (fatigued || playerRoarStunned || playerCounterStunned ||
         (actionInProgress && dodgePhase === null)) return;
-    if (playerState.rapidRoarRecovery) setRoarGauge(roarGauge + elapsed / 1000 * 20);
+    const roarRecoveryMultiplier = playerState.rapidRoarRecovery ? 1 :
+        playerState.mode === "sittingEating" && !standingUp ? roarSittingEatingRecoveryMultiplier : 0;
+    if (roarRecoveryMultiplier) setRoarGauge(roarGauge + elapsed / 1000 * roarSittingRecoveryPerSecond * roarRecoveryMultiplier);
     if (stamina === maxStamina) return;
 
     if (playerState.rapidRoarRecovery) {
@@ -1601,6 +1705,25 @@ function applyPunchStaminaDamage(side) {
     void track.offsetWidth;
     track.classList.add("is-punch-hit");
 }
+
+function isDodgeFailureLocked(side) {
+    return gameNow() < dodgeFailureLockedUntil[side];
+}
+
+// Resolve each dodge once, either on an ineffective dodge hit or at its end.
+function applyDodgeFailure(side) {
+    if (side === "player") {
+        if (dodgeRecovered || dodgePenaltyApplied) return;
+        dodgePenaltyApplied = true;
+        dodgeFailureLockedUntil.player = Math.max(dodgeFailureLockedUntil.player, gameNow() + dodgeFailureLockDuration);
+        changeStamina(-dodgeFailureStaminaCost);
+    } else {
+        if (cpuState.dodgeRecovered || cpuState.dodgePenaltyApplied) return;
+        cpuState.dodgePenaltyApplied = true;
+        dodgeFailureLockedUntil.cpu = Math.max(dodgeFailureLockedUntil.cpu, gameNow() + dodgeFailureLockDuration);
+        changeCpuStamina(-dodgeFailureStaminaCost);
+    }
+}
 for (const track of [staminaTrack, cpuStaminaTrack]) {
     track.addEventListener("animationend", event => {
         if (event.animationName === "stamina-punch-flash") track.classList.remove("is-punch-hit");
@@ -1633,13 +1756,13 @@ setStamina(stamina);
 gameSetInterval(updateStaminaRecovery, 100);
 
 function setRoarGauge(value) {
-    roarGauge = Math.max(0, Math.min(100, value));
+    roarGauge = Math.max(0, Math.min(roarMaxGauge, value));
     roarFill.style.width = `${roarGauge}%`;
 }
 
 setRoarGauge(roarGauge);
 function setCpuRoarGauge(value) {
-    cpuState.roarGauge = Math.max(0, Math.min(100, value));
+    cpuState.roarGauge = Math.max(0, Math.min(roarMaxGauge, value));
     cpuRoarFill.style.width = `${cpuState.roarGauge}%`;
 }
 
@@ -1650,6 +1773,61 @@ if (DEBUG_ENABLED) window.debugFillPlayerRoarGauge = () => setRoarGauge(100);
 
 function showPlayerImage(image, compactPose = false, fullFrame = false, position = null) {
     player.src = image;
+}
+
+// Animate display-only copies so breathing never changes the logical hit boxes.
+function stopIdleBreathing() {
+    if (idleBreathing.frame !== null) gameCancelAnimationFrame(idleBreathing.frame);
+    idleBreathing.frame = null;
+    for (const side of ["player", "cpu"]) {
+        idleBreathing[side]?.remove();
+        idleBreathing[side] = null;
+        gameScreen.classList.remove(`has-idle-${side}`);
+    }
+}
+
+function startIdleBreathing() {
+    stopIdleBreathing();
+    const started = gameNow();
+    const draw = now => {
+        if (matchState.finished) { stopIdleBreathing(); return; }
+        const active = {
+            player: !struggleState.active && playerState.mode === "normal" && !playerState.hasCarrot &&
+                !actionInProgress && !fatigued && !playerRoarStunned && !playerCounterStunned &&
+                playerHitEffectTimer === null && poseVisualFrame === null && player.getAttribute("src") === normalImage,
+            cpu: !struggleState.active && cpuState.mode === "normal" && !cpuState.fatigued &&
+                !cpuState.roarStunned && !cpuState.counterStunned && cpuHitEffectTimer === null && !cpuPose.kind &&
+                cpu.getAttribute("src") === cpuNormalImage,
+        };
+        for (const side of ["player", "cpu"]) {
+            if (!active[side]) {
+                idleBreathing[side]?.remove();
+                idleBreathing[side] = null;
+                gameScreen.classList.remove(`has-idle-${side}`);
+                continue;
+            }
+            if (!idleBreathing[side]) {
+                const image = document.createElement("img");
+                image.className = `idle-breath-${side}`;
+                image.alt = "";
+                image.setAttribute("aria-hidden", "true");
+                image.src = side === "player" ? normalImage : cpuNormalImage;
+                if (side === "cpu") {
+                    const anchor = cpuFrameAnchors.get(cpuNormalImage) || { x:59, y:92 };
+                    image.style.transformOrigin = `${anchor.x}% ${anchor.y}%`;
+                }
+                gameScreen.insertBefore(image, side === "player" ? player : cpu);
+                idleBreathing[side] = image;
+                gameScreen.classList.add(`has-idle-${side}`);
+            }
+            const settings = idleBreathingSettings.standing;
+            const phase = side === "cpu" ? idleBreathingSettings.cpuPhaseOffset : 0;
+            const p = (1 - Math.cos(2 * Math.PI * ((now - started) / settings.period + phase))) / 2;
+            idleBreathing[side].style.transform = `scale(${1 + settings.scaleX * p}, ${1 + settings.scaleY * p})`;
+        }
+        idleBreathing.frame = gameRequestAnimationFrame(draw);
+    };
+    idleBreathing.frame = gameRequestAnimationFrame(draw);
 }
 
 function showCurrentState() {
@@ -1684,8 +1862,10 @@ function syncEatingVisual() {
         if (generation !== eatingVisualGeneration) return;
         if (matchState.finished || struggleState.active || !playerState.hasCarrot || !["eating", "sittingEating"].includes(playerState.mode) || actionInProgress ||
             standingUp || fatigued || playerRoarStunned || playerCounterStunned || eatingVisualBlocked) { stopEatingVisual(); return; }
-        const frames = playerState.mode === "sittingEating" ? playerSittingEatingFrames : playerEatingFrames;
-        const src = frames[eatingFrameAt(playerEatingCycle, now - started)];
+        const sitting = playerState.mode === "sittingEating";
+        const frames = sitting ? playerSittingEatingFrames : playerEatingFrames;
+        const animationElapsed = (now - started) * (sitting ? sittingEatingAnimationSpeed : 1);
+        const src = frames[eatingFrameAt(playerEatingCycle, animationElapsed)];
         if (player.getAttribute("src") !== src) showPlayerImage(src);
         eatingVisualFrame = gameRequestAnimationFrame(draw);
     }
@@ -1782,10 +1962,8 @@ function startSleepBreathing() {
         if (generation !== poseVisualGeneration || matchState.finished || (playerState.mode !== "sleeping" && !fatigued) || standingUp) return;
         const phase = (now - startedAt) * 2 * Math.PI / sleepingMotion.breathPeriod;
         const eased = (1 - Math.cos(phase)) / 2;
-        const offset = -sleepingMotion.breathMoveY * eased;
-        const rotation = sleepingMotion.breathRotation * eased;
-        const scale = 1 + sleepingMotion.breathScaleY * eased;
-        const transform = `translateY(${offset}px) rotate(${rotation}deg) scaleY(${scale})`;
+        const settings = idleBreathingSettings.sleeping;
+        const transform = `scale(${1 + settings.scaleX * eased}, ${1 + settings.scaleY * eased})`;
         player.style.transform = transform;
         sleepingBubbleLayer.style.transform = transform;
         const bubbleScale = sleepingMotion.bubbleScaleMin + (sleepingMotion.bubbleScaleMax - sleepingMotion.bubbleScaleMin) * eased;
@@ -1833,14 +2011,15 @@ function playPoseVisual(frames, onComplete = () => {}) {
         () => { poseVisualTimer = null; onComplete(); });
 }
 
-function setCarrotHolder(holder) {
+function setCarrotHolder(holder, { openingAward = false } = {}) {
     if (matchState.finished || struggleState.active) return;
     if (!["ground", "player", "cpu"].includes(holder) || carrotState.holder === holder) return;
-    if (holder !== "ground" && isStruggleLocked(holder)) return;
-    if (holder === "player" && (fatigued || playerRoarStunned || playerCounterStunned)) return;
+    const isOpeningAward = openingAward && openingState.active && openingState.claimant === holder && carrotState.holder === "ground";
+    if (holder !== "ground" && isStruggleLocked(holder) && !isOpeningAward) return;
+    if (holder === "player" && (fatigued || playerRoarStunned || playerCounterStunned) && !isOpeningAward) return;
     if (holder !== "ground" && (carrotState.holder !== "ground" ||
         gameNow() < carrotState.repickupBlockedUntil[holder])) return;
-    if (holder === "cpu" && (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned ||
+    if (holder === "cpu" && !isOpeningAward && (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned ||
         (cpuState.mode !== "normal" && cpuState.mode !== "picking"))) return;
     if (pickupInProgress && holder !== "ground") cancelPickup();
     if (cpuState.mode === "picking" && holder !== "ground" && holder !== "cpu") cancelCpuPickup();
@@ -1850,6 +2029,10 @@ function setCarrotHolder(holder) {
     updateCpuStaminaRecovery();
     clearPendingRoar();
     if (holder === "player" && punchPhase) cancelPunch();
+    if (isOpeningAward && holder === "cpu" && cpuState.mode === "punching") {
+        cpuState.punchGeneration += 1;
+        clearMotionVisual(cpuVisual);
+    }
     const previousHolder = carrotState.holder;
     if (previousHolder === "player" || holder === "player") cancelPoseVisual();
     carrotState.holder = holder;
@@ -1937,15 +2120,14 @@ function receivePlayerPunchHit(attackDirection) {
     if (registerSuccessfulDodge(attackDirection)) {
         recoverPlayerDodge();
         playDodgeSuccessSound();
-        setRoarGauge(roarGauge + dodgeRoarGain);
         return false;
     }
     if (testInvincible) return false;
     updateEatingProgress();
     if (matchState.finished) return false;
+    if (dodgePhase !== null) applyDodgeFailure("player");
     eatingVisualBlocked = true;
     stopEatingVisual();
-    dodgeCausedFatigue = false;
     queuedPlayerPunch = null;
     matchScore.hitsTaken += 1;
     if (!fatigued && (poseVisualTimer !== null || poseVisualFrame !== null)) {
@@ -1987,7 +2169,7 @@ function receivePlayerPunchHit(attackDirection) {
 }
 
 function toggleSitting() {
-    if (isStruggleLocked("player")) return;
+    if (isStruggleLocked("player") || isDodgeFailureLocked("player")) return;
     if (matchState.finished || struggleState.active || actionInProgress || fatigued || playerRoarStunned || playerCounterStunned) return;
     clearPendingRoar();
     updateStaminaRecovery();
@@ -2065,8 +2247,8 @@ function cancelStandUp() {
 }
 
 function startDodge(direction) {
-    if (isStruggleLocked("player")) return;
-    if (matchState.finished || struggleState.active || actionInProgress || fatigued || stamina < dodgeStaminaCost || playerRoarStunned || playerCounterStunned || !dodgeImages[direction]) return;
+    if (isStruggleLocked("player") || isDodgeFailureLocked("player")) return;
+    if (matchState.finished || struggleState.active || actionInProgress || fatigued || playerRoarStunned || playerCounterStunned || !dodgeImages[direction]) return;
 
     updateEatingProgress();
     if (matchState.finished) return;
@@ -2079,8 +2261,7 @@ function startDodge(direction) {
     dodgeDirection = direction;
     dodgeStartedAt = gameNow();
     dodgeRecovered = false;
-    changeStamina(-dodgeStaminaCost);
-    dodgeCausedFatigue = fatigued && stamina === 0;
+    dodgePenaltyApplied = false;
     const generation = ++dodgeGeneration;
     const visualGeneration = ++dodgeVisualGeneration;
     const isVisualCurrent = () => generation === dodgeGeneration && visualGeneration === dodgeVisualGeneration && !matchState.finished;
@@ -2105,6 +2286,7 @@ function startDodge(direction) {
                 updateEatingProgress();
                 if (matchState.finished) return;
                 updateStaminaRecovery();
+                applyDodgeFailure("player");
                 dodgePhase = null;
                 dodgeDirection = null;
                 dodgeTimer = null;
@@ -2131,8 +2313,8 @@ function cancelDodge() {
 }
 
 function startCpuDodge(direction) {
-    if (isStruggleLocked("cpu")) return;
-    if (matchState.finished || struggleState.active || cpuState.fatigued || cpuState.stamina < dodgeStaminaCost ||
+    if (isStruggleLocked("cpu") || isDodgeFailureLocked("cpu")) return;
+    if (matchState.finished || struggleState.active || cpuState.fatigued ||
         (cpuState.mode !== "normal" && cpuState.mode !== "eating") || !cpuImages.dodge[direction]) return;
     updateEatingProgress();
     if (matchState.finished) return;
@@ -2142,8 +2324,7 @@ function startCpuDodge(direction) {
     cpuState.dodgeDirection = direction;
     cpuState.dodgeStartedAt = gameNow();
     cpuState.dodgeRecovered = false;
-    changeCpuStamina(-dodgeStaminaCost);
-    cpuState.dodgeCausedFatigue = cpuState.fatigued && cpuState.stamina === 0;
+    cpuState.dodgePenaltyApplied = false;
     const generation = ++cpuState.dodgeGeneration;
     const total = dodgeDurations.start + dodgeDurations.pose + dodgeDurations.recovery;
     startCpuFrameSequence(cpuImages.dodge[direction], generation, "dodge", [
@@ -2160,6 +2341,7 @@ function startCpuDodge(direction) {
                 updateEatingProgress();
                 if (matchState.finished) return;
                 updateCpuStaminaRecovery();
+                applyDodgeFailure("cpu");
                 cpuState.mode = cpuState.fatigued ? "fatigued" :
                     carrotState.holder === "cpu" ? "eating" : "normal";
                 cpuState.dodgeDirection = null;
@@ -2178,34 +2360,24 @@ function registerCpuDodge(attackDirection) {
 function recoverCpuDodge() {
     if (cpuState.dodgeRecovered) return;
     cpuState.dodgeRecovered = true;
-    if (cpuState.dodgeCausedFatigue && cpuState.fatigued) {
-        gameClearTimeout(cpuState.fatigueTimer);
-        cpuState.fatigueTimer = null;
-        cpuState.fatigued = false;
-        cpuState.lastStaminaUpdate = gameNow();
-    }
-    cpuState.dodgeCausedFatigue = false;
-    setCpuStamina(cpuState.stamina + dodgeSuccessRecovery, false);
+    setCpuRoarGauge(cpuState.roarGauge + dodgeRoarGain);
 }
 
 function recoverPlayerDodge() {
     if (dodgeRecovered) return;
     countStatistic("dodge", "successes");
     dodgeRecovered = true;
-    if (dodgeCausedFatigue && fatigued) {
-        gameClearTimeout(fatigueTimer);
-        fatigueTimer = null;
-        fatigued = false;
-        lastStaminaUpdate = gameNow();
-    }
-    dodgeCausedFatigue = false;
-    setStamina(stamina + dodgeSuccessRecovery, false);
+    setRoarGauge(roarGauge + dodgeRoarGain);
 }
 
 function registerSuccessfulDodge(attackDirection) {
     const withinWindow = gameNow() - dodgeStartedAt < dodgeDurations.start + dodgeDurations.pose;
+    // Army's punch sprites are drawn on the opposite side from the other CPUs.
+    // Keep the attack timing and animation intact, but judge the visible side.
+    const visibleDirection = gameMode === "cpu" && stageIndex === 1
+        ? (attackDirection === "left" ? "right" : "left") : attackDirection;
     if (!withinWindow || (dodgePhase !== "start" && dodgePhase !== "pose") ||
-        dodgeDirectionForAttack[attackDirection] !== dodgeDirection) return false;
+        dodgeDirectionForAttack[visibleDirection] !== dodgeDirection) return false;
 
     return true;
 }
@@ -2494,17 +2666,22 @@ function startCpuLoop(kind) {
                 return false;
             }
             const frames = kind === "eat" ? cpuImages.eat.frames : cpuImages.eat.sittingFrames;
-            const frame = eatingFrameAt(cpuEatingCycle, elapsed);
+            const animationElapsed = elapsed * (kind === "sit-eat" ? sittingEatingAnimationSpeed : 1);
+            const frame = eatingFrameAt(cpuEatingCycle, animationElapsed);
             const src = frames[frame];
-            if (kind === "sit-eat") cpu.style.translate = `${sitOffsets[stageIndex][frame]}cqw 0`;
+            if (kind === "sit-eat") {
+                const army = stageIndex === 1;
+                cpu.style.translate = `${sitOffsets[stageIndex][frame] + (army ? 2.5 : 0)}cqw ${army ? -5.2 : 0}cqh`;
+            }
             if (cpu.getAttribute("src") !== src) cpu.src = src;
         }
         if (kind === "sleep") {
             if (cpuState.mode !== "sleeping" && !cpuState.fatigued) { stopCpuPose(); return false; }
-            const p = (1 - Math.cos(elapsed * 2 * Math.PI / sleepingMotion.breathPeriod)) / 2;
+            const settings = idleBreathingSettings.sleeping;
+            const p = (1 - Math.cos(2 * Math.PI * (elapsed / settings.period + idleBreathingSettings.cpuPhaseOffset))) / 2;
             const adjustment = cpuPoseAdjustments[stageIndex];
             cpu.style.transformOrigin = `${adjustment.originX}% ${adjustment.originY}%`;
-            cpu.style.transform = `translateY(${-sleepingMotion.breathMoveY * p}px) rotate(${sleepingMotion.breathRotation * adjustment.direction * p}deg) scaleY(${1 + sleepingMotion.breathScaleY * p})`;
+            cpu.style.transform = `scale(${1 + settings.scaleX * p}, ${1 + settings.scaleY * p})`;
         }
         return true;
     });
@@ -2596,7 +2773,7 @@ window.debugCpuMotion = (character, action) => {
         } else if (action === "sleep") {
             if (elapsed < sittingMotion.duration) applyCpuPoseTransform(img, sittingMotion, cpuPoseAdjustments[index], progress(elapsed / sittingMotion.duration));
             else if (elapsed < sittingMotion.duration + sleepingMotion.duration) { image = paths.sit; applyCpuPoseTransform(img, sleepingMotion, cpuPoseAdjustments[index], progress((elapsed - sittingMotion.duration) / sleepingMotion.duration)); }
-            else { image = paths.sleep; const p = (1 - Math.cos((elapsed - 600) * 2 * Math.PI / sleepingMotion.breathPeriod)) / 2; img.style.transformOrigin = `${cpuPoseAdjustments[index].originX}% ${cpuPoseAdjustments[index].originY}%`; img.style.transform = `translateY(${-sleepingMotion.breathMoveY * p}px) rotate(${sleepingMotion.breathRotation * cpuPoseAdjustments[index].direction * p}deg) scaleY(${1 + sleepingMotion.breathScaleY * p})`; }
+            else { image = paths.sleep; const settings = idleBreathingSettings.sleeping; const p = (1 - Math.cos(2 * Math.PI * ((elapsed - 600) / settings.period + idleBreathingSettings.cpuPhaseOffset))) / 2; img.style.transformOrigin = `${cpuPoseAdjustments[index].originX}% ${cpuPoseAdjustments[index].originY}%`; img.style.transform = `scale(${1 + settings.scaleX * p}, ${1 + settings.scaleY * p})`; }
         } else if (action === "roar") {
             const cycle = elapsed % roarDuration;
             if (cycle < roarMotion.duration) applyCpuPoseTransform(img, roarMotion, cpuPoseAdjustments[index], progress(cycle / roarMotion.duration));
@@ -2631,7 +2808,9 @@ function updateCpuStaminaRecovery() {
     if (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned ||
         cpuState.mode === "punching" || cpuState.mode === "picking" || cpuState.mode === "roarWarning" ||
         cpuState.mode === "standingUp") return;
-    if (cpuState.mode === "sleeping") setCpuRoarGauge(cpuState.roarGauge + elapsed / 1000 * 20);
+    const roarRecoveryMultiplier = cpuState.mode === "sleeping" ? 1 :
+        cpuState.mode === "sittingEating" ? roarSittingEatingRecoveryMultiplier : 0;
+    if (roarRecoveryMultiplier) setCpuRoarGauge(cpuState.roarGauge + elapsed / 1000 * roarSittingRecoveryPerSecond * roarRecoveryMultiplier);
     if (cpuState.stamina === maxStamina) return;
     if (cpuState.mode === "sleeping") {
         cpuState.sleepRecoveryElapsed += elapsed;
@@ -2694,7 +2873,7 @@ function cancelCpuPickup() {
 }
 
 function tryStartCpuPickup() {
-    if (isStruggleLocked("cpu")) return;
+    if (isStruggleLocked("cpu") || isDodgeFailureLocked("cpu")) return;
     if (matchState.finished || struggleState.active || roarState.phase || carrotState.holder !== "ground" || cpuState.mode !== "normal" ||
         (openingState.active && openingState.claimant !== "cpu") ||
         cpuState.fatigued || gameNow() < cpuState.nextPickupAt ||
@@ -2740,7 +2919,7 @@ function startCpuStandUp() {
 }
 
 function startCpuPunch(direction) {
-    if (isStruggleLocked("cpu")) return;
+    if (isStruggleLocked("cpu") || isDodgeFailureLocked("cpu")) return;
     if (matchState.finished || struggleState.active || cpuState.mode !== "normal" || cpuState.fatigued || cpuState.stamina < punchStaminaCost ||
         carrotState.holder === "cpu") return;
     updateCpuStaminaRecovery();
@@ -2803,7 +2982,6 @@ function cpuBrainTick() {
     if (debugActive && !debugCpuEnabled) return;
     if (matchState.finished || struggleState.active || isStruggleLocked("cpu")) return;
     updateCpuStaminaRecovery();
-    if (carrotState.holder === "ground") tryStartCpuPickup();
     if (gameMode === "2p") return;
     if (!roarState.phase && !cpuState.fatigued && !cpuState.roarStunned && !cpuState.counterStunned &&
         (cpuState.mode === "normal" || cpuState.mode === "eating") &&
@@ -2813,6 +2991,7 @@ function cpuBrainTick() {
         const chance = cpuAi.roarChance + (carrotState.holder === "player" ? cpuAi.roarCarrotBonus : 0);
         if (Math.random() < chance && beginRoar("cpu")) return;
     }
+    if (isDodgeFailureLocked("cpu")) return;
     if (cpuState.mode === "sleeping") {
         if (!cpuState.fatigued && (cpuState.stamina >= cpuAi.wakeStamina ||
             (carrotState.holder === "ground" && !openingState.active))) startCpuStandUp();
@@ -2852,6 +3031,10 @@ function cpuBrainTick() {
 
 setCpuStamina(cpuState.stamina);
 gameSetInterval(cpuBrainTick, cpuAi.tick);
+// Keep pickup polling separate from AI decisions (including in 2P mode).
+gameSetInterval(() => {
+    if ((!debugActive || debugCpuEnabled) && carrotState.holder === "ground") tryStartCpuPickup();
+}, cpuPickupCheckInterval);
 
 function clearPendingRoar() {
     gameClearTimeout(pendingRoarTimer);
@@ -2886,7 +3069,7 @@ function cancelPickup() {
 
 function tryStartPickup() {
     if (debugActive && !debugManualPickup) return;
-    if (isStruggleLocked("player")) return;
+    if (isStruggleLocked("player") || isDodgeFailureLocked("player")) return;
     if (matchState.finished || struggleState.active || carrotState.holder !== "ground" || playerState.mode !== "normal" || fatigued ||
         (openingState.active && openingState.claimant !== "player") ||
         playerRoarStunned || playerCounterStunned || roarState.phase ||
@@ -2917,7 +3100,7 @@ function tryStartPickup() {
 }
 
 // 入力イベントと既存アクションの終了処理が先に走るよう、取得は次の更新で判定する。
-gameSetInterval(tryStartPickup, 100);
+gameSetInterval(tryStartPickup, playerPickupCheckInterval);
 
 // 各フレームを即時に差し替える共通処理。世代判定は呼び出し側から渡す。
 function playPlayerFrameSequence(frames, isCurrent, setTimer, onFrame, onComplete) {
@@ -3586,7 +3769,7 @@ function animateMotionVisual(config, reverse, generation, isCurrent = () => gene
 }
 
 function startPunch(button) {
-    if (isStruggleLocked("player")) return;
+    if (isStruggleLocked("player") || isDodgeFailureLocked("player")) return;
     if (matchState.finished || struggleState.active || actionInProgress || fatigued || playerRoarStunned || playerCounterStunned ||
         stamina < punchStaminaCost || playerState.hasCarrot) return;
     updateEatingProgress();
@@ -3874,6 +4057,7 @@ function handlePunchInput(side, button) {
         return;
     }
     chordRoar[side].firstAt = gameNow();
+    if (isDodgeFailureLocked(side)) return;
     if (side === "player") {
         if (fatigued || playerRoarStunned || playerCounterStunned) return;
         if (punchPhase !== null) { queuedPlayerPunch = button; return; }
@@ -3901,6 +4085,7 @@ function clearTwoPlayerInput() {
 function startTwoPlayerSit() {
     if (isStruggleLocked("cpu")) return;
     if (cancelRoarWarning("cpu")) return;
+    if (isDodgeFailureLocked("cpu")) return;
     if (cpuState.fatigued || cpuState.roarStunned || cpuState.counterStunned) return;
     if (cpuState.mode === "sleeping" || cpuState.mode === "sittingEating") {
         startCpuStandUp();
@@ -4061,7 +4246,7 @@ gameScreen.addEventListener("wheel", (event) => {
         recordStrugglePlayerInput(event.deltaY < 0 ? 0 : 2);
         return;
     }
-    if (isStruggleLocked("player") || actionInProgress || fatigued || playerRoarStunned || playerCounterStunned) return;
+    if (isStruggleLocked("player") || isDodgeFailureLocked("player") || actionInProgress || fatigued || playerRoarStunned || playerCounterStunned) return;
 
     clearPendingRoar();
     if (playerState.mode === "sleeping" || playerState.mode === "sittingEating") {
@@ -4118,7 +4303,7 @@ const pickerStatus = document.getElementById('picker-status');
 const ruleDescriptions = [
     ['パンチを２回当てると、\n相手がニンジンを落とすよ。\n落ちたにんじんは自動で拾える！', 'パンチをよけることに成功すると、\nスタミナがすこしだけ回復する！', 'にんじんを持ってすわると、\n食べるスピードがUP！\nパンチとよけるはできなくなる。'],
     ['何もしていないあいだは、\nスタミナが少しずつ回復する。\nパンチやよけるで消費するよ。', 'にんじんを持たずにすわると、\nスタミナの回復スピードがUP！\nほかの操作で起きあがれるよ。', 'スタミナがなくなると、\n少しのあいだ疲れて動けなくなる。\n使いきる前にひと休みしよう。'],
-    ['ほえるゲージをMAXまで使って、\n相手の動きを足止めできるよ！\n相手のにんじんも落とせる。', '「WARNING」の表示に合わせて、\nすわる・ねむるをすると、\nほえるを防ぐことができるよ！', 'にんじんゲージが残り1/3になると、\nパンチが重なった時にせり合いモードになるよ！'],
+    ['ほえるゲージをMAXまで使って、\n相手の動きを足止めできるよ！\n相手のにんじんも落とせる。', '「WARNING」の表示に合わせて、\nすわる・ねむるをすると、\nほえるを防ぐことができるよ！', 'にんじんゲージが残り1/3になると、\nパンチが重なった時に、\nせり合いモードになるよ！'],
 ];
 function showRule(page) {
     rulePage = page; titleScreen.hidden = true; twoPlayerHelp.hidden = true; rulesScreen.hidden = false;

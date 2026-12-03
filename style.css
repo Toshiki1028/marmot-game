@@ -42,6 +42,11 @@ body {
 #game-screen.is-transitioning #screen-fade { pointer-events:auto; }
 #game-screen.is-faded #screen-fade { opacity:1; }
 #game-screen.is-transitioning #title-logo { animation-play-state:paused; }
+#pause-guide { display:none; position:absolute; right:min(20px, 2.35cqw); bottom:min(20px, 2.35cqw); z-index:40; align-items:center; gap:8px; color:#fff4df; opacity:.75; font:700 clamp(9px, 1.65cqw, 14px)/1.2 sans-serif; text-shadow:0 1px 2px rgba(0,0,0,.6); white-space:nowrap; pointer-events:none; }
+#pause-guide kbd { padding:3px 9px; border:1px solid currentColor; border-radius:4px; font:inherit; }
+#game-screen.is-battle-active #pause-guide { display:flex; }
+#game-screen.is-transitioning #pause-guide,
+#game-screen:has(#pause-screen:not([hidden])) #pause-guide { display:none; }
 @media (prefers-reduced-motion: reduce) { #screen-fade { transition:none; } }
 /* 元のPNG全体を等比表示し、透明余白込みで位置を合わせる。 */
 #cpu,
@@ -209,6 +214,11 @@ body {
     top: 25cqh;
 }
 
+.idle-breath-player, .idle-breath-cpu { position:absolute; display:block; height:auto; max-width:none; pointer-events:none; }
+.idle-breath-player { width:130cqw; left:-29.1667cqw; top:25cqh; z-index:4; transform-origin:51% 100%; }
+.idle-breath-cpu { width:var(--cpu-width); left:var(--cpu-left); top:var(--cpu-top); z-index:2; }
+#game-screen.has-idle-player #player, #game-screen.has-idle-cpu #cpu { visibility:hidden; }
+
 .stamina-empty-effect[hidden] { display: none; }
 .stamina-empty-effect {
     position: absolute;
@@ -265,6 +275,12 @@ body {
 .cpu-action-pose, .cpu-action-trail { position:absolute; left:var(--cpu-left); top:var(--cpu-top); width:var(--cpu-width); height:auto; max-width:none; pointer-events:none; }
 .cpu-action-pose { z-index:2; }
 .cpu-action-trail { z-index:1; filter:grayscale(1) sepia(1) saturate(3.5) hue-rotate(320deg) brightness(1.05); }
+/* Army assets have different baked-in framing. Keep its standing-eat feet at
+   the standing baseline, and align seated poses by their lower body. These
+   properties also apply to the temporary transition and trail image clones. */
+img[src^="assets/characters/cpu/2_Army/eat/"] { scale:.9; transform-origin:59.58% 91.11%; }
+img[src^="assets/characters/cpu/2_Army/sit/"] { translate:2.5cqw -5.2cqh; }
+img[src^="assets/characters/cpu/2_Army/sleep/"] { translate:4cqw -5.2cqh; }
 .dodge-trail { position:absolute; z-index:3; max-width:none; pointer-events:none; }
 .right-punch-pose { transform-origin:32% 95%; }
 .right-punch-pose:not(.right-punch-stand) { height:auto; bottom:auto; }
@@ -498,6 +514,25 @@ body {
 #result-image { display:block; width:auto; height:24cqh; max-width:78cqw; object-fit:contain; }
 #result-image[hidden] { display:none; }
 #result-label[data-result="congratulation"] #result-image { width:80cqw; height:auto; max-width:80cqw; max-height:23cqh; }
+.congratulations-motion { display:none; }
+#result-label[data-result="congratulation"] { top:21%; width:80cqw; max-width:90%; height:auto; transform:translateX(-50%); pointer-events:none; }
+.clear-confetti { position:absolute; inset:0; width:100%; height:100%; z-index:29; pointer-events:none; }
+#result-label[data-result="congratulation"] .result-logo-motion { display:none; }
+#result-label[data-result="congratulation"] .congratulations-motion { display:block; position:relative; width:100%; animation:congratulations-appear 1s ease-out both; }
+.congratulations-art { display:block; width:100%; height:auto; overflow:visible; filter:drop-shadow(0 .45cqh .3cqh rgba(42,19,4,.85)); }
+.congratulations-text, .congratulations-shine { font:900 110px "Arial Black", Impact, sans-serif; }
+.congratulations-text { fill:url(#congratulations-gold); stroke:#4a220c; stroke-width:9px; stroke-linejoin:round; paint-order:stroke fill; }
+.congratulations-shine { fill:#fff9d8; opacity:.75; }
+.congratulations-sheen-band { animation:congratulations-sheen .8s linear 1s both; }
+@keyframes congratulations-appear { from { opacity:0; transform:scale(.96); } to { opacity:1; transform:scale(1); } }
+@keyframes congratulations-sheen { from { transform:translateX(0) skewX(-15deg); } to { transform:translateX(1500px) skewX(-15deg); } }
+.congratulations-sparkle { position:absolute; width:1.2cqw; height:1.2cqw; background:#fff3bc; clip-path:polygon(50% 0, 59% 41%, 100% 50%, 59% 59%, 50% 100%, 41% 59%, 0 50%, 41% 41%); opacity:0; animation:congratulations-glint 2.2s ease-in-out infinite; }
+.congratulations-sparkle:nth-of-type(1) { left:7%; top:15%; animation-delay:.8s; }
+.congratulations-sparkle:nth-of-type(2) { left:34%; top:73%; animation-delay:1.15s; }
+.congratulations-sparkle:nth-of-type(3) { left:68%; top:8%; animation-delay:1.4s; }
+.congratulations-sparkle:nth-of-type(4) { left:93%; top:65%; animation-delay:1.7s; }
+@keyframes congratulations-glint { 0%, 100% { opacity:0; transform:scale(.5); } 12% { opacity:.9; transform:scale(1); } 28%, 90% { opacity:0; transform:scale(.6); } }
+@media (prefers-reduced-motion:reduce) { #result-label[data-result="congratulation"] .congratulations-motion { animation:none; } .congratulations-sheen-band { animation:none; } .congratulations-sparkle { display:none; } }
 #game-screen.is-result-player #cpu, #game-screen.is-result-cpu #player,
 #game-screen.is-result-player #carrot, #game-screen.is-result-cpu #carrot,
 #game-screen.is-result-player #battle-ui, #game-screen.is-result-cpu #battle-ui { visibility:hidden; }
@@ -662,9 +697,9 @@ body {
 #results-screen .results-wash { background:rgba(255, 245, 219, .64); }
 #results-screen .results-art { object-fit:fill; }
 #results-screen .results-character { object-fit:fill; transform-origin:top left; pointer-events:none; }
-#results-opponent { transform:translate(90cqw, 3cqh) scale(-.94, .94); }
-#results-opponent[data-stage="2"] { transform:translate(94cqw, 3cqh) scale(-.94, .94); }
-#results-screen[data-outcome="clear"] #results-player { transform:translate(-39cqw, 0cqh) scale(1); }
+#results-opponent { transform:translate(79.7cqw, 21.2cqh) scale(-.752, .752); }
+#results-opponent[data-stage="2"] { transform:translate(82.7cqw, 21.2cqh) scale(-.752, .752); }
+#results-screen[data-outcome="clear"] #results-player { transform:translate(-28cqw, 19.4cqh) scale(.8); }
 #results-screen[data-outcome="loss"] #results-player { transform:none; clip-path:inset(0 59% 0 0); }
 .results-total, .results-values { position:absolute; font-family:"Arial Black", "Arial", sans-serif; font-weight:900; font-variant-numeric:tabular-nums; }
 .results-total { left:40.7%; top:34.3%; width:47.5%; height:11%; text-align:center; color:#ff8900; font-size:9.5cqh; line-height:1; transform:scaleX(1.45); }

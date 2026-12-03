@@ -22,6 +22,7 @@
         <img id="player-stamina-effect" class="stamina-empty-effect" src="assets/effects/スタミナ切れ.png" alt="" aria-hidden="true" hidden>
         <img id="cpu-stamina-effect" class="stamina-empty-effect" src="assets/effects/スタミナ切れ.png" alt="" aria-hidden="true" hidden>
 
+        <div id="pause-guide"><kbd>Enter ↵</kbd><span>一時停止・操作確認</span></div>
         <div id="battle-ui">
             <div class="gauge-group player-gauges" aria-label="プレイヤーのゲージ">
                 <div class="gauge-row">
@@ -77,7 +78,19 @@
             <div class="outcome-background"></div><div class="outcome-light"></div><div class="outcome-band"></div>
             <div class="outcome-character-entry"><img id="outcome-character" alt=""></div>
         </div>
-        <div id="result-label" role="status" aria-live="assertive" hidden><div class="victory-light" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="result-logo-motion"><img id="result-image" alt=""><span class="victory-sheen" aria-hidden="true"></span></div><span id="result-text"></span></div>
+        <div id="result-label" role="status" aria-live="assertive" hidden><div class="victory-light" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="result-logo-motion"><img id="result-image" alt=""><span class="victory-sheen" aria-hidden="true"></span></div><span id="result-text"></span>
+            <div class="congratulations-motion">
+                <svg class="congratulations-art" viewBox="0 0 1200 140" role="img" aria-label="CONGRATULATIONS!">
+                    <defs>
+                        <linearGradient id="congratulations-gold" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff8c5"/><stop offset=".32" stop-color="#ffe081"/><stop offset=".53" stop-color="#e8ac3e"/><stop offset=".56" stop-color="#c77e1f"/><stop offset="1" stop-color="#8a4b13"/></linearGradient>
+                        <clipPath id="congratulations-sheen-clip"><rect class="congratulations-sheen-band" x="-200" y="0" width="140" height="140" transform="skewX(-15)"/></clipPath>
+                    </defs>
+                    <text class="congratulations-text" x="600" y="108" text-anchor="middle" textLength="1130" lengthAdjust="spacingAndGlyphs">CONGRATULATIONS!</text>
+                    <text class="congratulations-shine" x="600" y="108" text-anchor="middle" textLength="1130" lengthAdjust="spacingAndGlyphs" clip-path="url(#congratulations-sheen-clip)" aria-hidden="true">CONGRATULATIONS!</text>
+                </svg>
+                <span class="congratulations-sparkle" aria-hidden="true"></span><span class="congratulations-sparkle" aria-hidden="true"></span><span class="congratulations-sparkle" aria-hidden="true"></span><span class="congratulations-sparkle" aria-hidden="true"></span>
+            </div>
+        </div>
         <div id="result-prompt" hidden>クリック / キー入力で次へ</div>
         <div id="result-actions" hidden>
             <button id="result-rematch" type="button">もう一度あそぶ</button>
