@@ -5,7 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ふれあいまーもっと</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="debug.css">
     <script src="game.js" defer></script>
+    <script src="debug.js" defer></script>
 </head>
 <body>
     <main id="game-screen" aria-label="ふれあいまーもっと 戦闘画面">
@@ -50,6 +52,9 @@
                 <div class="gauge-track gauge carrot-gauge-track">
                     <div class="carrot-gauge-player"></div>
                     <div class="carrot-gauge-cpu"></div>
+                    <span class="carrot-sprint-marker carrot-sprint-marker-player" aria-hidden="true"></span>
+                    <span class="carrot-sprint-marker carrot-sprint-marker-cpu" aria-hidden="true"></span>
+                    <span class="carrot-struggle-ready" hidden>せり合い可能</span>
                     <img class="carrot-gauge-center" src="assets/carrots/ゲームにんじん.png" alt="" aria-hidden="true">
                 </div>
             </div>
@@ -87,6 +92,16 @@
             </div>
             <img id="start-image" alt="">
             <span class="stage-sheen" aria-hidden="true"></span>
+        </div>
+        <div id="first-hit-guide">
+            <div class="first-hit-guide-frame">
+                <div class="first-hit-guide-inner">
+                    <i class="first-hit-guide-accent first-hit-guide-accent-left"></i>
+                    <p><span>先に攻撃を当てて、</span><strong>ニンジンGET！</strong></p>
+                    <i class="first-hit-guide-accent first-hit-guide-accent-right"></i>
+                </div>
+            </div>
+            <span class="first-hit-guide-pointer"></span>
         </div>
         <div id="title-screen" class="intro-screen">
             <img id="title-logo" src="assets/title/タイトル元画像.png" alt="" aria-hidden="true">
@@ -144,6 +159,7 @@
         <section id="entry-screen" class="record-screen" hidden aria-labelledby="entry-heading">
             <h2 id="entry-heading">3連勝クリア！</h2>
             <p id="total-score"></p>
+            <p id="test-entry-notice" hidden>テストのため記録は保存されません</p>
             <form id="record-form">
                 <label for="record-name">プレイヤー名（12文字まで）</label>
                 <input id="record-name" maxlength="12" autocomplete="nickname" placeholder="PLAYER">
@@ -153,8 +169,20 @@
         </section>
         <section id="ranking-screen" class="record-screen" hidden aria-labelledby="ranking-heading">
             <h2 id="ranking-heading">ベスト記録</h2>
-            <div id="ranking-list"></div>
-            <button id="ranking-back" type="button">タイトルへ</button>
+            <p id="test-record-notice" hidden>テストのため記録は保存されません</p>
+            <div class="records-cloud cloud-a"></div><div class="records-cloud cloud-b"></div><div class="records-hill"></div>
+            <div class="records-mascot mascot-left"></div><div class="records-mascot mascot-right"></div>
+            <section class="records-panel records-summary"><h3>総合実績</h3>
+                <div class="records-best"><span>最高スコア</span><strong id="records-best">―</strong></div>
+                <div class="records-stat"><span>最速クリア</span><span id="records-fastest">―</span></div>
+                <div class="records-stat"><span>クリア回数</span><span id="records-clears">0回</span></div>
+                <div class="records-stat"><span>プレイ回数</span><span id="records-plays">0回</span></div>
+            </section>
+            <section class="records-panel records-analysis"><h3>バトル分析</h3><div id="records-chart"></div></section>
+            <section class="records-panel records-ranking"><h3>スコアランキング</h3>
+                <div class="records-columns"><span>順位</span><span>名前</span><span>SCORE</span></div><div id="ranking-list"></div>
+            </section>
+            <button id="ranking-back" type="button">タイトルにもどる</button>
         </section>
         <section id="pause-screen" hidden role="dialog" aria-modal="true" aria-label="一時停止">
             <div id="pause-art">
